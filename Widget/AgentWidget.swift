@@ -25,7 +25,20 @@ extension AgentSession {
     ]
 }
 
-struct LimitsProvider: AppIntentTimelineProvider {
+/// "Agent Limits": the agents turned on in the menu. Must stay a StaticConfiguration: widgets already
+/// on people's desktops were created without an intent, and WidgetKit can't migrate them to one.
+struct LimitsProvider: TimelineProvider {
+    func placeholder(in context: Context) -> Entry { Entry(date: Date(), snapshot: .placeholder, waiting: AgentSession.demo) }
+    func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
+        completion(context.isPreview ? placeholder(in: context) : liveEntry(Date()))
+    }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
+        completion(minuteEntries(liveEntry))
+    }
+}
+
+/// "Agent Limits (Custom)": the agents picked in Edit Widget.
+struct CustomLimitsProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> Entry { Entry(date: Date(), snapshot: .placeholder, waiting: AgentSession.demo) }
 
     private func entry(_ date: Date, _ config: LimitsConfigIntent) -> Entry {
@@ -58,12 +71,24 @@ struct WaitingProvider: TimelineProvider {
 
 struct AgentMonitorWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: "AgentMonitorWidget", intent: LimitsConfigIntent.self, provider: LimitsProvider()) { entry in
+        StaticConfiguration(kind: "AgentMonitorWidget", provider: LimitsProvider()) { entry in
             AgentWidgetView(entry: entry)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Agent Limits")
-        .description("Usage limits for Claude, Codex and Kimi. Right-click → Edit Widget to pick the agents. Large size also lists agents waiting on you.")
+        .description("Usage limits for the agents turned on in the menu bar app. Large size also lists agents waiting on you.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
+struct CustomLimitsWidget: Widget {
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: "AgentLimitsCustom", intent: LimitsConfigIntent.self, provider: CustomLimitsProvider()) { entry in
+            AgentWidgetView(entry: entry)
+                .containerBackground(.fill.tertiary, for: .widget)
+        }
+        .configurationDisplayName("Agent Limits (Custom)")
+        .description("Usage limits for the agents you pick: right-click → Edit Widget. Large size also lists agents waiting on you.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
@@ -84,6 +109,7 @@ struct WaitingWidget: Widget {
 struct AgentMonitorWidgets: WidgetBundle {
     var body: some Widget {
         AgentMonitorWidget()
+        CustomLimitsWidget()
         WaitingWidget()
     }
 }

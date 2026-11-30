@@ -159,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             snapshot = next
             SharedStore.save(snapshot)
             WidgetCenter.shared.reloadTimelines(ofKind: "AgentMonitorWidget")
+            WidgetCenter.shared.reloadTimelines(ofKind: "AgentLimitsCustom")
             loading = false
             if refreshAgain { refreshAgain = false; refresh(force: true) }
         }
@@ -221,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             SessionStore.saveWaiting(next)
             WidgetCenter.shared.reloadTimelines(ofKind: "WaitingWidget")
             WidgetCenter.shared.reloadTimelines(ofKind: "AgentMonitorWidget")   // large size shows the list too
+            WidgetCenter.shared.reloadTimelines(ofKind: "AgentLimitsCustom")
         }
     }
 
@@ -324,7 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             agentsMenu.addItem(it)
         }
         agentsMenu.addItem(.separator())
-        let hint = NSMenuItem(title: "Pick agents per widget: right-click it → Edit Widget", action: nil, keyEquivalent: "")
+        let hint = NSMenuItem(title: "Per-widget choice: add “Agent Limits (Custom)”, then Edit Widget", action: nil, keyEquivalent: "")
         hint.isEnabled = false
         agentsMenu.addItem(hint)
         agents.submenu = agentsMenu
