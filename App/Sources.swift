@@ -373,6 +373,165 @@ enum KimiSource {
     }
 }
 
+enum GrokSource {
+    /// Grok CLI keeps an OIDC login in ~/.grok/auth.json (access token in "key", 6 h, plus a refresh token).
+    /// It refreshes only while it runs, so we refresh it ourselves under Grok's own lock
+    /// (flock on auth.json.lock, "pid:time" inside, and auth.json.commit.lock around the write).
+    static let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".grok")
+    static let billingURL = URL(string: "https://cli-chat-proxy.grok.com/v1/billing?format=credits")!
+    private static var lastRefreshAttempt = Date.distantPast
+
+    static var isInstalled: Bool { FileManager.default.fileExists(atPath: home.appendingPathComponent("auth.json").path) }
+
+    private static var authFile: URL { home.appendingPathComponent("auth.json") }
+
+    private static func readAuth() -> (all: [String: Any], key: String, entry: [String: Any])? {
+        guard let d = try? Data(contentsOf: authFile),
+              let all = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+        // One entry per login ("<issuer>::<client id>"); take the OIDC one.
+        guard let (k, v) = all.first(where: { ($0.value as? [String: Any])?["refresh_token"] != nil }),
+              let entry = v as? [String: Any] else { return nil }
+        return (all, k, entry)
+    }
+
+    private static func expiry(_ e: [String: Any]) -> Date? {
+        Fetch.isoDate(e["expires_at"]) ?? Fetch.isoDate((e["expires_at"] as? String).map {
+            // Grok writes microseconds ("…16.336312Z"); ISO8601DateFormatter handles at most milliseconds.
+            $0.replacingOccurrences(of: #"(\.\d{3})\d+"#, with: "$1", options: .regularExpression)
+        })
+    }
+
+    enum TokenResult { case ok(String), missing, signedOut, unavailable }
+
+    static func token() async -> TokenResult {
+        guard let a = readAuth(), let tok = a.entry["key"] as? String else { return .missing }
+        if let exp = expiry(a.entry), exp > Date().addingTimeInterval(60) { return .ok(tok) }
+        return await refresh()
+    }
+
+    private static func refresh() async -> TokenResult {
+        guard Date().timeIntervalSince(lastRefreshAttempt) > 60 else { return .unavailable }
+        lastRefreshAttempt = Date()
+        guard let lock = FileLock(home.appendingPathComponent("auth.json.lock")) else { return .unavailable }   // Grok is refreshing
+        defer { lock.release() }
+        lock.stamp()
+
+        guard var a = readAuth(), let refreshToken = a.entry["refresh_token"] as? String else { return .missing }
+        if let exp = expiry(a.entry), exp > Date().addingTimeInterval(60), let tok = a.entry["key"] as? String { return .ok(tok) }
+        let issuer = (a.entry["oidc_issuer"] as? String) ?? "https://auth.x.ai"
+        guard let clientID = a.entry["oidc_client_id"] as? String else { return .missing }
+
+        var req = URLRequest(url: URL(string: issuer + "/oauth2/token")!)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = formBody(["grant_type": "refresh_token", "refresh_token": refreshToken, "client_id": clientID])
+        req.timeoutInterval = 20
+        let j: [String: Any]
+        do { j = try await Fetch.json(req) }
+        catch let e as HTTPError where e.status == 400 || e.status == 401 { return .signedOut }   // invalid_grant
+        catch { return .unavailable }
+        guard let access = j["access_token"] as? String, let expiresIn = Fetch.num(j["expires_in"]) else { return .unavailable }
+
+        a.entry["key"] = access
+        if let r = j["refresh_token"] as? String { a.entry["refresh_token"] = r }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        a.entry["expires_at"] = f.string(from: Date().addingTimeInterval(expiresIn))
+        a.all[a.key] = a.entry
+        if let data = try? JSONSerialization.data(withJSONObject: a.all, options: [.prettyPrinted, .withoutEscapingSlashes]) {
+            let commit = FileLock(home.appendingPathComponent("auth.json.commit.lock"), wait: true)
+            defer { commit?.release() }
+            do {
+                try data.write(to: authFile, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: authFile.path)
+            } catch {
+                NSLog("AgentMonitor: couldn't save the refreshed Grok token: \(error)")
+            }
+        }
+        return .ok(access)
+    }
+
+    private static func clientVersion() -> String {
+        guard let d = try? Data(contentsOf: home.appendingPathComponent("version.json")),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let v = j["version"] as? String else { return "1.0.0" }
+        return v
+    }
+
+    static func fetch() async -> FetchOutcome {
+        let tok: String
+        switch await token() {
+        case .ok(let t): tok = t
+        case .missing: return .failed(reason: "Not signed in to Grok", auth: true)
+        case .signedOut: return .failed(reason: "Signed out: run grok login", auth: true)
+        case .unavailable: return .failed(reason: "Token expired: open Grok")
+        }
+        var req = URLRequest(url: billingURL)
+        req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+        req.setValue(clientVersion(), forHTTPHeaderField: "x-grok-client-version")
+        req.setValue("cli", forHTTPHeaderField: "x-grok-client-mode")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.timeoutInterval = 15
+        do {
+            let j = try await Fetch.json(req)
+            guard let pct = Fetch.num(find("creditUsagePercent", in: j)) else { return .failed(reason: "No usage data") }
+            let percent = pct   // 0…100, per the field name; verify against /usage in Grok
+            let period = find("currentPeriod", in: j) as? [String: Any]
+            let reset = date(period?["end"]) ?? date(find("billingPeriodEnd", in: j))
+            return .ok(AgentUsage(week: Limit(percent: percent, resetsAt: reset), fetchedAt: Date(), longLabel: "month"))
+        } catch let e as HTTPError where e.status == 401 || e.status == 403 {
+            return .failed(reason: "Signed out: run grok login", auth: true)
+        } catch let e as HTTPError where e.status == 429 {
+            return .failed(reason: "Rate limited", rateLimited: true, retryAfter: e.retryAfter)
+        } catch let e as HTTPError {
+            return .failed(reason: "Server error \(e.status)")
+        } catch {
+            return .failed(reason: "Offline")
+        }
+    }
+
+    /// ISO string or epoch seconds/milliseconds.
+    private static func date(_ v: Any?) -> Date? {
+        if let d = Fetch.isoDate(v) { return d }
+        guard let n = Fetch.num(v) else { return nil }
+        return Date(timeIntervalSince1970: n > 1e12 ? n / 1000 : n)
+    }
+
+    private static func find(_ key: String, in v: Any) -> Any? {
+        if let d = v as? [String: Any] {
+            if let x = d[key] { return x }
+            for (_, x) in d { if let r = find(key, in: x) { return r } }
+        } else if let a = v as? [Any] {
+            for x in a { if let r = find(key, in: x) { return r } }
+        }
+        return nil
+    }
+}
+
+/// An exclusive, non-blocking flock (or blocking with `wait`), like Rust's fs2/fd-lock.
+final class FileLock {
+    private let fd: Int32
+    init?(_ url: URL, wait: Bool = false) {
+        fd = open(url.path, O_RDWR | O_CREAT, 0o644)
+        guard fd >= 0 else { return nil }
+        if flock(fd, LOCK_EX | (wait ? 0 : LOCK_NB)) != 0 { close(fd); return nil }
+    }
+    /// "pid:unix time", which Grok reads to tell a live holder from a stuck one.
+    func stamp() {
+        let s = "\(getpid()):\(Int(Date().timeIntervalSince1970))"
+        ftruncate(fd, 0)
+        _ = s.withCString { pwrite(fd, $0, strlen($0), 0) }
+    }
+    func release() { flock(fd, LOCK_UN); close(fd) }
+}
+
+func formBody(_ params: [String: String]) -> Data? {
+    let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+    return params.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: safe) ?? $0.value)" }
+        .joined(separator: "&").data(using: .utf8)
+}
+
 private extension Data {
     var trimmingTrailingNewline: Data { last == 0x0A ? dropLast() : self }
 }

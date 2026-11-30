@@ -22,6 +22,8 @@ struct AgentUsage: Codable, Equatable {
     var longLabel: String?      // label of the long window when it isn't a week ("month")
 
     var hasData: Bool { fiveHour.percent != nil || week.percent != nil }
+    /// Grok has no 5-hour window, only monthly credits.
+    var hasShort: Bool { fiveHour.percent != nil || fiveHour.resetsAt != nil }
     var longName: String { longLabel ?? "week" }
 
     /// "as of 16:15" when showing last known numbers after a failed fetch.
@@ -50,7 +52,8 @@ struct Provider: Equatable {
     static let claude = Provider(id: "claude", name: "Claude", rgb: (0.85, 0.47, 0.34))   // terracotta
     static let codex = Provider(id: "codex", name: "Codex", rgb: (0.36, 0.62, 0.98))      // sky blue
     static let kimi = Provider(id: "kimi", name: "Kimi", rgb: (0.64, 0.50, 0.98))         // violet
-    static let all = [claude, codex, kimi]
+    static let grok = Provider(id: "grok", name: "Grok", rgb: (0.30, 0.78, 0.66))         // teal
+    static let all = [claude, codex, kimi, grok]
 
     static func get(_ id: String) -> Provider? { all.first { $0.id == id } }
     static func name(_ id: String) -> String { get(id)?.name ?? id.capitalized }

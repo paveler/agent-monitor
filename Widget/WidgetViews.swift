@@ -93,7 +93,9 @@ struct MediumView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 HStack(spacing: compact ? 7 : 12) {
-                    Ring(limit: u.fiveHour, label: compact ? "5h" : "5 hours", tint: tint, now: entry.date, compact: compact)
+                    if u.hasShort {
+                        Ring(limit: u.fiveHour, label: compact ? "5h" : "5 hours", tint: tint, now: entry.date, compact: compact)
+                    }
                     Ring(limit: u.week, label: u.longName, tint: tint, now: entry.date, compact: compact)
                 }
                 .frame(maxWidth: .infinity, alignment: roomy ? .center : .leading)
@@ -103,7 +105,7 @@ struct MediumView: View {
     }
 
     var body: some View {
-        let ids = entry.agents
+        let ids = Array(entry.agents.prefix(roomy ? 5 : 3))
         let compact = ids.count > (roomy ? 4 : 2)
         HStack(alignment: .top, spacing: compact ? 9 : 14) {
             if ids.isEmpty { NoAgents() }
@@ -178,18 +180,18 @@ struct SmallView: View {
             } else if compact {
                 // Three agents: both windows on one line, no countdowns.
                 HStack(spacing: 8) {
-                    bar("5h", u.fiveHour, tint)
+                    if u.hasShort { bar("5h", u.fiveHour, tint) }
                     bar(u.longName == "week" ? "wk" : "mo", u.week, tint)
                 }
             } else {
-                bar("5h · " + remaining(u.fiveHour.resetsAt, now: entry.date), u.fiveHour, tint)
+                if u.hasShort { bar("5h · " + remaining(u.fiveHour.resetsAt, now: entry.date), u.fiveHour, tint) }
                 bar(u.longName + " · " + remaining(u.week.resetsAt, now: entry.date), u.week, tint)
             }
         }
     }
 
     var body: some View {
-        let ids = entry.agents
+        let ids = Array(entry.agents.prefix(3))
         VStack(alignment: .leading, spacing: ids.count > 2 ? 8 : 10) {
             if ids.isEmpty { NoAgents() }
             ForEach(ids, id: \.self) { block($0, compact: ids.count > 2) }

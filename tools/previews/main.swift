@@ -13,6 +13,7 @@ let demo = Snapshot(
                             week: Limit(percent: 23, resetsAt: now.addingTimeInterval(5 * 86400 + 2 * 3600))),
         "kimi": AgentUsage(fiveHour: Limit(percent: 65, resetsAt: now.addingTimeInterval(1 * 3600 + 40 * 60)),
                            week: Limit(percent: 8, resetsAt: now.addingTimeInterval(30 * 86400)), longLabel: "month"),
+        "grok": AgentUsage(week: Limit(percent: 41, resetsAt: now.addingTimeInterval(17 * 86400)), longLabel: "month"),
     ],
     enabled: ["claude", "codex", "kimi"],
     updated: now)
@@ -210,6 +211,13 @@ MainActor.assumeIsolated {
         }
     }, "waiting.png")
     save(Backdrop { extraLarge(true) }, "extralarge.png")
+    let four = Entry(date: now, snapshot: demo, waiting: waitingDemo, agents: ["claude", "codex", "kimi", "grok"])
+    save(Backdrop { Card(width: 714, height: 354, dark: true) { ExtraLargeView(entry: four) } }, "extralarge4.png")
+    let grokTrio = Entry(date: now, snapshot: demo, waiting: waitingDemo, agents: ["claude", "kimi", "grok"])
+    save(Backdrop { HStack(spacing: 24) {
+        Card(width: 344, height: 162, dark: false) { MediumView(entry: grokTrio) }
+        Card(width: 162, height: 162, dark: false) { SmallView(entry: grokTrio) }
+    } }, "grok-trio.png")
 }
 
 MainActor.assumeIsolated { renderDemoFrames("build/demo-frames") }

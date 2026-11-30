@@ -28,14 +28,11 @@ struct LimitsConfigIntent: WidgetConfigurationIntent {
     init() {}
 }
 
-/// Up to three agents fit a widget.
-let maxAgentsPerWidget = 3
-
 extension LimitsConfigIntent {
+    /// Picked agents in order, or the menu's when none are picked. Each size shows as many as fit.
     func resolvedAgents(_ snapshot: Snapshot) -> [String] {
         var ids: [String] = []
         for a in agents ?? [] where !ids.contains(a.id) { ids.append(a.id) }
-        if ids.isEmpty { ids = snapshot.enabled }
-        return Array(ids.prefix(maxAgentsPerWidget))
+        return ids.isEmpty ? snapshot.enabled : ids
     }
 }

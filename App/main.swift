@@ -17,16 +17,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let claudeInterval: TimeInterval = 300
     private var claudeNext = Date.distantPast
     private var claudeBackoff: TimeInterval = 0
-    // Kimi: same 5-min cadence; its token is refreshed under Kimi's own lock (see KimiSource).
-    private static let kimiInterval: TimeInterval = 300
-    private var kimiNext = Date.distantPast
-    private var kimiBackoff: TimeInterval = 0
+    // Kimi and Grok: same 5-min cadence; their tokens are refreshed under the agents' own locks.
+    private static let pollInterval: TimeInterval = 300
+    private var pollNext: [String: Date] = [:]
+    private var pollBackoff: [String: TimeInterval] = [:]
+    private static let polled: [(id: String, fetch: () async -> FetchOutcome)] = [
+        ("kimi", KimiSource.fetch), ("grok", GrokSource.fetch),
+    ]
+    private var lastLimitsReload = Date.distantPast
+    private var lastShown: [String: String] = [:]
 
     /// Agents turned on in the menu: fetched, listed in the menu, and shown in widgets set to "Automatic".
     private var enabled: [String] {
         get {
             let saved = UserDefaults.standard.stringArray(forKey: "enabledAgents")
-            let ids = saved ?? (["claude", "codex"] + (KimiSource.isInstalled ? ["kimi"] : []))
+            let ids = saved ?? (["claude", "codex"] + (KimiSource.isInstalled ? ["kimi"] : [])
+                                + (GrokSource.isInstalled ? ["grok"] : []))
             return Provider.all.map(\.id).filter(ids.contains)
         }
         set { UserDefaults.standard.set(newValue, forKey: "enabledAgents") }
@@ -35,11 +41,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var reloadPending = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        enableNewAgents()
         // Don't re-hit the API on every relaunch (reinstalls, login) if the numbers are fresh.
         if let r = snapshot.claudeRetryAt { claudeNext = r }
         else if let f = snapshot.claude.fetchedAt { claudeNext = f.addingTimeInterval(Self.claudeInterval) }
-        if let f = snapshot.usage["kimi"]?.fetchedAt, snapshot.usage["kimi"]?.staleReason == nil {
-            kimiNext = f.addingTimeInterval(Self.kimiInterval)
+        for p in Self.polled {
+            if let u = snapshot.usage[p.id], u.staleReason == nil, u.error == nil, let f = u.fetchedAt {
+                pollNext[p.id] = f.addingTimeInterval(Self.pollInterval)
+            }
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = NSImage(systemSymbolName: "gauge.with.dots.needle.33percent",
@@ -68,6 +77,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let urls = pendingURLs ?? []
         pendingURLs = nil
         if !urls.isEmpty { application(NSApp, open: urls) }
+    }
+
+    /// An agent this version adds is turned on once if it's installed; turning it off afterwards sticks.
+    private func enableNewAgents() {
+        let d = UserDefaults.standard
+        let known = d.stringArray(forKey: "knownAgents") ?? ["claude", "codex", "kimi"]   // what 1.3 knew
+        if d.stringArray(forKey: "enabledAgents") != nil {
+            let installed: [String: Bool] = ["kimi": KimiSource.isInstalled, "grok": GrokSource.isInstalled]
+            let added = Provider.all.map(\.id).filter { !known.contains($0) && installed[$0] == true }
+            if !added.isEmpty { enabled = enabled + added }
+        }
+        d.set(Provider.all.map(\.id), forKey: "knownAgents")
     }
 
     // MARK: usage limits
@@ -133,36 +154,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 next["codex"] = codex
             }
 
-            if on.contains("kimi") {
-                let prev = snapshot.usage["kimi"]
+            for p in Self.polled where on.contains(p.id) {
+                let prev = snapshot.usage[p.id]
+                let backoff = pollBackoff[p.id] ?? 0
                 let recent = prev?.fetchedAt.map { now.timeIntervalSince($0) < 20 } ?? false
-                if prev == nil || now >= kimiNext || (force && kimiBackoff == 0 && !recent) {
-                    switch await KimiSource.fetch() {
-                    case .ok(let u):
-                        next["kimi"] = u
-                        kimiBackoff = 0
-                        kimiNext = now.addingTimeInterval(Self.kimiInterval)
-                    case .failed(let reason, let rateLimited, let retryAfter, let auth):
-                        if rateLimited {
-                            kimiBackoff = kimiBackoff == 0 ? 300 : min(kimiBackoff * 2, 1800)
-                            kimiNext = now.addingTimeInterval(max(retryAfter ?? 0, kimiBackoff))
-                        } else {
-                            kimiNext = now.addingTimeInterval(120)
-                        }
-                        if !auth, let prev, prev.hasData, prev.error == nil { next["kimi"] = prev.failed(reason) }
-                        else { next["kimi"] = AgentUsage(error: reason) }
+                guard prev == nil || now >= (pollNext[p.id] ?? .distantPast) || (force && backoff == 0 && !recent) else { continue }
+                switch await p.fetch() {
+                case .ok(let u):
+                    next[p.id] = u
+                    pollBackoff[p.id] = 0
+                    pollNext[p.id] = now.addingTimeInterval(Self.pollInterval)
+                case .failed(let reason, let rateLimited, let retryAfter, let auth):
+                    if rateLimited {
+                        let b = backoff == 0 ? 300 : min(backoff * 2, 1800)
+                        pollBackoff[p.id] = b
+                        pollNext[p.id] = now.addingTimeInterval(max(retryAfter ?? 0, b))
+                    } else {
+                        pollNext[p.id] = now.addingTimeInterval(auth ? Self.pollInterval : 120)
                     }
+                    if !auth, let prev, prev.hasData, prev.error == nil { next[p.id] = prev.failed(reason) }
+                    else { next[p.id] = AgentUsage(error: reason) }
                 }
             }
 
             next.updated = now
             snapshot = next
             SharedStore.save(snapshot)
-            WidgetCenter.shared.reloadTimelines(ofKind: "AgentMonitorWidget")
-            WidgetCenter.shared.reloadTimelines(ofKind: "AgentLimitsCustom")
+            reloadLimitWidgets(now: now, force: force)
             loading = false
             if refreshAgain { refreshAgain = false; refresh(force: true) }
         }
+    }
+
+    /// What the limits widgets draw, minus the timestamps.
+    private func shownState() -> [String: String] {
+        var m = ["enabled": snapshot.enabled.joined(separator: ",")]
+        for (id, u) in snapshot.usage {
+            func p(_ l: Limit) -> String {
+                "\(l.percent.map { Int($0.rounded()) } ?? -1)@\(l.resetsAt.map { Int($0.timeIntervalSince1970 / 60) } ?? 0)"
+            }
+            m[id] = "\(p(u.fiveHour)) \(p(u.week)) \(u.error ?? "") \(u.staleReason ?? "") \(u.longName)"
+        }
+        return m
+    }
+
+    /// Every reload makes WidgetKit re-render the widget the next time it's on screen, so a widget on another
+    /// Space comes back blank for a moment. Reload when the numbers change; otherwise at most every 15 minutes
+    /// (the "updated" badge), or right away after a manual refresh.
+    private func reloadLimitWidgets(now: Date, force: Bool = false) {
+        let shown = shownState()
+        guard force || shown != lastShown || now.timeIntervalSince(lastLimitsReload) > 900 else { return }
+        lastShown = shown
+        lastLimitsReload = now
+        WidgetCenter.shared.reloadTimelines(ofKind: "AgentMonitorWidget")
+        WidgetCenter.shared.reloadTimelines(ofKind: "AgentLimitsCustom")
     }
 
     /// The widget's ⟳ button posts a Darwin notification (see Widget/RefreshIntent.swift).
@@ -307,7 +352,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let e = u.error { return "\(name): \(e)" }
             func p(_ l: Limit) -> String { l.effectivePercent().map { "\(Int($0.rounded()))%" } ?? "—" }
             let stale = u.staleNote.map { "   (\($0), \(u.staleReason ?? ""))" } ?? ""
-            return "\(name):  5h \(p(u.fiveHour))  ·  \(u.longName) \(p(u.week))\(stale)"
+            let short = u.hasShort ? "5h \(p(u.fiveHour))  ·  " : ""
+            return "\(name):  \(short)\(u.longName) \(p(u.week))\(stale)"
         }
         for id in enabled { header(line(Provider.name(id), snapshot[id])) }
         if let u = snapshot.updated { header("Updated " + u.formatted(date: .omitted, time: .shortened)) }
@@ -326,7 +372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             agentsMenu.addItem(it)
         }
         agentsMenu.addItem(.separator())
-        let hint = NSMenuItem(title: "Per-widget choice: add “Agent Limits (Custom)”, then Edit Widget", action: nil, keyEquivalent: "")
+        let hint = NSMenuItem(title: "Small, medium and large widgets fit 3 agents, extra large all of them.\nPer-widget choice: add “Agent Limits (Custom)”, then Edit Widget", action: nil, keyEquivalent: "")
         hint.isEnabled = false
         agentsMenu.addItem(hint)
         agents.submenu = agentsMenu
