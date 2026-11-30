@@ -207,7 +207,9 @@ struct AgentWidgetView: View {
         case .systemSmall: SmallView(entry: entry)
         case .systemLarge: LargeView(entry: entry)
         case .systemExtraLarge: ExtraLargeView(entry: entry)
-        default: MediumView(entry: entry)
+        default:
+            if #available(macOS 27.0, *), family == .systemExtraLargePortrait { LargeView(entry: entry) }
+            else { MediumView(entry: entry) }
         }
     }
 }

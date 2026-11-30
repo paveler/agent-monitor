@@ -69,6 +69,12 @@ struct WaitingProvider: TimelineProvider {
     }
 }
 
+/// macOS 27 offers extra large on the desktop in two shapes; older systems only the wide one.
+private var limitsFamilies: [WidgetFamily] {
+    if #available(macOS 27.0, *) { return [.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge, .systemExtraLargePortrait] }
+    return [.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge]
+}
+
 struct AgentMonitorWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "AgentMonitorWidget", provider: LimitsProvider()) { entry in
@@ -77,7 +83,7 @@ struct AgentMonitorWidget: Widget {
         }
         .configurationDisplayName("Agent Limits")
         .description("Usage limits for the agents turned on in the menu bar app. Large sizes also list agents waiting on you.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
+        .supportedFamilies(limitsFamilies)
     }
 }
 
@@ -89,7 +95,7 @@ struct CustomLimitsWidget: Widget {
         }
         .configurationDisplayName("Agent Limits (Custom)")
         .description("Usage limits for the agents you pick: right-click → Edit Widget. Large sizes also list agents waiting on you.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
+        .supportedFamilies(limitsFamilies)
     }
 }
 
