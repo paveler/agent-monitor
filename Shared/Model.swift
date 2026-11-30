@@ -15,12 +15,14 @@ struct Limit: Codable, Equatable {
 
 struct AgentUsage: Codable, Equatable {
     var fiveHour = Limit()
-    var week = Limit()
+    var week = Limit()          // the long window: weekly for Claude/Codex, monthly on some Kimi plans
     var error: String?          // shown instead of the rings: there's no data at all
     var fetchedAt: Date?        // when these numbers were current (API fetch or Codex log time)
     var staleReason: String?    // not live: last fetch failed or numbers came from Codex logs
+    var longLabel: String?      // label of the long window when it isn't a week ("month")
 
     var hasData: Bool { fiveHour.percent != nil || week.percent != nil }
+    var longName: String { longLabel ?? "week" }
 
     /// "as of 16:15" when showing last known numbers after a failed fetch.
     var staleNote: String? {
@@ -37,18 +39,80 @@ struct AgentUsage: Codable, Equatable {
     }
 }
 
+/// The agents whose limits we track. Order here is the default order everywhere.
+struct Provider: Equatable {
+    let id: String
+    let name: String
+    let rgb: (Double, Double, Double)
+
+    static func == (a: Provider, b: Provider) -> Bool { a.id == b.id }
+
+    static let claude = Provider(id: "claude", name: "Claude", rgb: (0.85, 0.47, 0.34))   // terracotta
+    static let codex = Provider(id: "codex", name: "Codex", rgb: (0.36, 0.62, 0.98))      // sky blue
+    static let kimi = Provider(id: "kimi", name: "Kimi", rgb: (0.64, 0.50, 0.98))         // violet
+    static let all = [claude, codex, kimi]
+
+    static func get(_ id: String) -> Provider? { all.first { $0.id == id } }
+    static func name(_ id: String) -> String { get(id)?.name ?? id.capitalized }
+}
+
 struct Snapshot: Codable, Equatable {
-    var claude = AgentUsage(error: "No data yet")
-    var codex = AgentUsage(error: "No data yet")
+    var usage: [String: AgentUsage] = [:]
+    var enabled: [String] = ["claude", "codex"]   // agents turned on in the menu (fetched and shown by default)
     var updated: Date?
     var claudeLastGood: AgentUsage?   // last successful Claude fetch: a failure never wipes the numbers
     var claudeRetryAt: Date?          // next allowed Claude fetch, survives relaunches (429 backoff)
 
+    subscript(id: String) -> AgentUsage {
+        get { usage[id] ?? AgentUsage(error: "No data yet") }
+        set { usage[id] = newValue }
+    }
+    var claude: AgentUsage { self["claude"] }
+    var codex: AgentUsage { self["codex"] }
+
+    init(usage: [String: AgentUsage] = [:], enabled: [String] = ["claude", "codex"], updated: Date? = nil,
+         claudeLastGood: AgentUsage? = nil, claudeRetryAt: Date? = nil) {
+        self.usage = usage
+        self.enabled = enabled
+        self.updated = updated
+        self.claudeLastGood = claudeLastGood
+        self.claudeRetryAt = claudeRetryAt
+    }
+
+    private enum CodingKeys: String, CodingKey { case usage, enabled, updated, claudeLastGood, claudeRetryAt, claude, codex }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        usage = try c.decodeIfPresent([String: AgentUsage].self, forKey: .usage) ?? [:]
+        // Up to 1.2.x the snapshot had fixed claude/codex fields.
+        if usage.isEmpty {
+            if let u = try c.decodeIfPresent(AgentUsage.self, forKey: .claude) { usage["claude"] = u }
+            if let u = try c.decodeIfPresent(AgentUsage.self, forKey: .codex) { usage["codex"] = u }
+        }
+        enabled = try c.decodeIfPresent([String].self, forKey: .enabled) ?? ["claude", "codex"]
+        updated = try c.decodeIfPresent(Date.self, forKey: .updated)
+        claudeLastGood = try c.decodeIfPresent(AgentUsage.self, forKey: .claudeLastGood)
+        claudeRetryAt = try c.decodeIfPresent(Date.self, forKey: .claudeRetryAt)
+    }
+
+    func encode(to e: Encoder) throws {
+        var c = e.container(keyedBy: CodingKeys.self)
+        try c.encode(usage, forKey: .usage)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encodeIfPresent(updated, forKey: .updated)
+        try c.encodeIfPresent(claudeLastGood, forKey: .claudeLastGood)
+        try c.encodeIfPresent(claudeRetryAt, forKey: .claudeRetryAt)
+    }
+
     static let placeholder = Snapshot(
-        claude: AgentUsage(fiveHour: Limit(percent: 34, resetsAt: Date().addingTimeInterval(2 * 3600 + 840)),
-                           week: Limit(percent: 61, resetsAt: Date().addingTimeInterval(3 * 86400))),
-        codex: AgentUsage(fiveHour: Limit(percent: 8, resetsAt: Date().addingTimeInterval(4 * 3600)),
-                          week: Limit(percent: 72, resetsAt: Date().addingTimeInterval(86400 + 5 * 3600))),
+        usage: [
+            "claude": AgentUsage(fiveHour: Limit(percent: 34, resetsAt: Date().addingTimeInterval(2 * 3600 + 840)),
+                                 week: Limit(percent: 61, resetsAt: Date().addingTimeInterval(3 * 86400))),
+            "codex": AgentUsage(fiveHour: Limit(percent: 8, resetsAt: Date().addingTimeInterval(4 * 3600)),
+                                week: Limit(percent: 72, resetsAt: Date().addingTimeInterval(86400 + 5 * 3600))),
+            "kimi": AgentUsage(fiveHour: Limit(percent: 47, resetsAt: Date().addingTimeInterval(3 * 3600)),
+                               week: Limit(percent: 12, resetsAt: Date().addingTimeInterval(20 * 86400)), longLabel: "month"),
+        ],
         updated: Date())
 }
 

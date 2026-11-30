@@ -6,10 +6,15 @@ import SwiftUI
 let outDir = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "docs"
 let now = Date()
 let demo = Snapshot(
-    claude: AgentUsage(fiveHour: Limit(percent: 34, resetsAt: now.addingTimeInterval(2 * 3600 + 14 * 60)),
-                       week: Limit(percent: 61, resetsAt: now.addingTimeInterval(3 * 86400 + 4 * 3600))),
-    codex: AgentUsage(fiveHour: Limit(percent: 82, resetsAt: now.addingTimeInterval(47 * 60)),
-                      week: Limit(percent: 23, resetsAt: now.addingTimeInterval(5 * 86400 + 2 * 3600))),
+    usage: [
+        "claude": AgentUsage(fiveHour: Limit(percent: 34, resetsAt: now.addingTimeInterval(2 * 3600 + 14 * 60)),
+                             week: Limit(percent: 61, resetsAt: now.addingTimeInterval(3 * 86400 + 4 * 3600))),
+        "codex": AgentUsage(fiveHour: Limit(percent: 82, resetsAt: now.addingTimeInterval(47 * 60)),
+                            week: Limit(percent: 23, resetsAt: now.addingTimeInterval(5 * 86400 + 2 * 3600))),
+        "kimi": AgentUsage(fiveHour: Limit(percent: 65, resetsAt: now.addingTimeInterval(1 * 3600 + 40 * 60)),
+                           week: Limit(percent: 8, resetsAt: now.addingTimeInterval(30 * 86400)), longLabel: "month"),
+    ],
+    enabled: ["claude", "codex", "kimi"],
     updated: now)
 let waitingDemo: [AgentSession] = [
     AgentSession(agent: "claude", sessionId: "a", cwd: "/otwechator", title: "Ship the reviews digest", state: .approval,
@@ -21,7 +26,7 @@ let waitingDemo: [AgentSession] = [
     AgentSession(agent: "codex", sessionId: "d", cwd: "/landing", title: "Responsive hero", state: .yourTurn,
                  detail: "Hero section is responsive now", since: now.addingTimeInterval(-2 * 3600), updated: now),
 ]
-let entry = Entry(date: now, snapshot: demo, waiting: waitingDemo)
+let entry = Entry(date: now, snapshot: demo, waiting: waitingDemo, agents: demo.enabled)
 
 struct Card<Content: View>: View {
     let width: CGFloat, height: CGFloat

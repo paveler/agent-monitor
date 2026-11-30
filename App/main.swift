@@ -1,5 +1,5 @@
 // Agent Monitor: a background menu bar app.
-// • Fetches Claude/Codex usage limits and writes a snapshot for the widget.
+// • Fetches Claude/Codex/Kimi usage limits and writes a snapshot for the widget.
 // • Watches session files written by agent hooks and shows who's waiting on you, in real time.
 // • `AgentMonitor --hook <agent>` runs as a hook handler and exits (see Hook.swift).
 import AppKit
@@ -12,10 +12,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var snapshot = SharedStore.load() ?? Snapshot()
     private var waiting: [AgentSession] = []
     private var loading = false
+    private var refreshAgain = false   // a forced refresh (⟳, agent toggled) arrived mid-fetch
     // Claude's usage endpoint rate-limits aggressively: poll every 5 min, back off on 429.
     private static let claudeInterval: TimeInterval = 300
     private var claudeNext = Date.distantPast
     private var claudeBackoff: TimeInterval = 0
+    // Kimi: same 5-min cadence; its token is refreshed under Kimi's own lock (see KimiSource).
+    private static let kimiInterval: TimeInterval = 300
+    private var kimiNext = Date.distantPast
+    private var kimiBackoff: TimeInterval = 0
+
+    /// Agents turned on in the menu: fetched, listed in the menu, and shown in widgets set to "Automatic".
+    private var enabled: [String] {
+        get {
+            let saved = UserDefaults.standard.stringArray(forKey: "enabledAgents")
+            let ids = saved ?? (["claude", "codex"] + (KimiSource.isInstalled ? ["kimi"] : []))
+            return Provider.all.map(\.id).filter(ids.contains)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "enabledAgents") }
+    }
     private var watcher: DispatchSourceFileSystemObject?
     private var reloadPending = false
 
@@ -23,6 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Don't re-hit the API on every relaunch (reinstalls, login) if the numbers are fresh.
         if let r = snapshot.claudeRetryAt { claudeNext = r }
         else if let f = snapshot.claude.fetchedAt { claudeNext = f.addingTimeInterval(Self.claudeInterval) }
+        if let f = snapshot.usage["kimi"]?.fetchedAt, snapshot.usage["kimi"]?.staleReason == nil {
+            kimiNext = f.addingTimeInterval(Self.kimiInterval)
+        }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = NSImage(systemSymbolName: "gauge.with.dots.needle.33percent",
                                            accessibilityDescription: "Agent Monitor")
@@ -55,59 +73,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: usage limits
 
     func refresh(force: Bool = false) {
-        guard !loading else { return }
+        guard !loading else { refreshAgain = refreshAgain || force; return }
         loading = true
         Task {
             let now = Date()
-            async let codexAPI = CodexSource.fetchAPI()
+            let on = enabled
+            var next = snapshot
+            next.usage = next.usage.filter { on.contains($0.key) }   // hidden agents leave no stale numbers behind
+            next.enabled = on
 
-            var claude = snapshot.claude
-            var lastGood = snapshot.claudeLastGood
-                ?? (snapshot.claude.hasData && snapshot.claude.error == nil ? snapshot.claude : nil)
-            // Manual refresh skips the 5-min interval, but not a 429 backoff, and not more than every 20 s.
-            let recent = snapshot.claude.fetchedAt.map { now.timeIntervalSince($0) < 20 } ?? false
-            if now >= claudeNext || (force && claudeBackoff == 0 && !recent) {
-                switch await ClaudeSource.fetch() {
-                case .ok(let u):
-                    claude = u
-                    lastGood = u
-                    claudeBackoff = 0
-                    claudeNext = now.addingTimeInterval(Self.claudeInterval)
-                case .failed(let reason, let rateLimited, let retryAfter, let auth):
-                    if rateLimited {
-                        claudeBackoff = claudeBackoff == 0 ? 300 : min(claudeBackoff * 2, 1800)
-                        claudeNext = now.addingTimeInterval(max(retryAfter ?? 0, claudeBackoff))
-                    } else {
-                        claudeNext = now.addingTimeInterval(120)
+            if on.contains("claude") {
+                var claude = snapshot.claude
+                var lastGood = snapshot.claudeLastGood
+                    ?? (snapshot.claude.hasData && snapshot.claude.error == nil ? snapshot.claude : nil)
+                // Manual refresh skips the 5-min interval, but not a 429 backoff, and not more than every 20 s.
+                let recent = snapshot.claude.fetchedAt.map { now.timeIntervalSince($0) < 20 } ?? false
+                if (snapshot.usage["claude"] == nil && claudeBackoff == 0) || now >= claudeNext || (force && claudeBackoff == 0 && !recent) {
+                    switch await ClaudeSource.fetch() {
+                    case .ok(let u):
+                        claude = u
+                        lastGood = u
+                        claudeBackoff = 0
+                        claudeNext = now.addingTimeInterval(Self.claudeInterval)
+                    case .failed(let reason, let rateLimited, let retryAfter, let auth):
+                        if rateLimited {
+                            claudeBackoff = claudeBackoff == 0 ? 300 : min(claudeBackoff * 2, 1800)
+                            claudeNext = now.addingTimeInterval(max(retryAfter ?? 0, claudeBackoff))
+                        } else {
+                            claudeNext = now.addingTimeInterval(120)
+                        }
+                        // Keep showing the last good numbers (marked "as of …"), unless the user has to act (auth),
+                        // or there are none.
+                        if !auth, let good = lastGood { claude = good.failed(reason) }
+                        else {
+                            let at = claudeNext.formatted(date: .omitted, time: .shortened)
+                            claude = AgentUsage(error: rateLimited ? "\(reason), retry at \(at)" : reason)
+                        }
                     }
-                    // Keep showing the last good numbers (marked "as of …"), unless the user has to act (auth),
-                    // or there are none.
-                    if !auth, let good = lastGood { claude = good.failed(reason) }
-                    else {
-                        let at = claudeNext.formatted(date: .omitted, time: .shortened)
-                        claude = AgentUsage(error: rateLimited ? "\(reason), retry at \(at)" : reason)
+                }
+                next["claude"] = claude
+                next.claudeLastGood = lastGood
+                next.claudeRetryAt = claudeNext
+            }
+
+            if on.contains("codex") {
+                // Codex: live API; on failure whichever is newer, the last known numbers or the local logs
+                // (re-read every time: when the API never works, the logs are the only live source).
+                let prev = snapshot.codex
+                var codex: AgentUsage
+                if let api = await CodexSource.fetchAPI() { codex = api }
+                else {
+                    let last = prev.hasData && prev.error == nil ? prev : nil
+                    let logs = CodexSource.fromLogs()
+                    let lastAt = last?.fetchedAt ?? .distantPast, logsAt = logs?.fetchedAt ?? .distantPast
+                    if let logs, logsAt > lastAt || last == nil { codex = logs }
+                    else if let last { codex = last.staleReason == nil ? last.failed("Offline") : last }
+                    else { codex = AgentUsage(error: "No data") }
+                }
+                next["codex"] = codex
+            }
+
+            if on.contains("kimi") {
+                let prev = snapshot.usage["kimi"]
+                let recent = prev?.fetchedAt.map { now.timeIntervalSince($0) < 20 } ?? false
+                if prev == nil || now >= kimiNext || (force && kimiBackoff == 0 && !recent) {
+                    switch await KimiSource.fetch() {
+                    case .ok(let u):
+                        next["kimi"] = u
+                        kimiBackoff = 0
+                        kimiNext = now.addingTimeInterval(Self.kimiInterval)
+                    case .failed(let reason, let rateLimited, let retryAfter, let auth):
+                        if rateLimited {
+                            kimiBackoff = kimiBackoff == 0 ? 300 : min(kimiBackoff * 2, 1800)
+                            kimiNext = now.addingTimeInterval(max(retryAfter ?? 0, kimiBackoff))
+                        } else {
+                            kimiNext = now.addingTimeInterval(120)
+                        }
+                        if !auth, let prev, prev.hasData, prev.error == nil { next["kimi"] = prev.failed(reason) }
+                        else { next["kimi"] = AgentUsage(error: reason) }
                     }
                 }
             }
 
-            // Codex: live API; on failure whichever is newer, the last known numbers or the local logs
-            // (re-read every time: when the API never works, the logs are the only live source).
-            var codex: AgentUsage
-            if let api = await codexAPI { codex = api }
-            else {
-                let last = snapshot.codex.hasData && snapshot.codex.error == nil ? snapshot.codex : nil
-                let logs = CodexSource.fromLogs()
-                let lastAt = last?.fetchedAt ?? .distantPast, logsAt = logs?.fetchedAt ?? .distantPast
-                if let logs, logsAt > lastAt || last == nil { codex = logs }
-                else if let last { codex = last.staleReason == nil ? last.failed("Offline") : last }
-                else { codex = AgentUsage(error: "No data") }
-            }
-
-            snapshot = Snapshot(claude: claude, codex: codex, updated: now,
-                                claudeLastGood: lastGood, claudeRetryAt: claudeNext)
+            next.updated = now
+            snapshot = next
             SharedStore.save(snapshot)
             WidgetCenter.shared.reloadTimelines(ofKind: "AgentMonitorWidget")
             loading = false
+            if refreshAgain { refreshAgain = false; refresh(force: true) }
         }
     }
 
@@ -252,14 +305,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let e = u.error { return "\(name): \(e)" }
             func p(_ l: Limit) -> String { l.effectivePercent().map { "\(Int($0.rounded()))%" } ?? "—" }
             let stale = u.staleNote.map { "   (\($0), \(u.staleReason ?? ""))" } ?? ""
-            return "\(name):  5h \(p(u.fiveHour))  ·  week \(p(u.week))\(stale)"
+            return "\(name):  5h \(p(u.fiveHour))  ·  \(u.longName) \(p(u.week))\(stale)"
         }
-        header(line("Claude", snapshot.claude))
-        header(line("Codex", snapshot.codex))
+        for id in enabled { header(line(Provider.name(id), snapshot[id])) }
         if let u = snapshot.updated { header("Updated " + u.formatted(date: .omitted, time: .shortened)) }
 
         menu.addItem(.separator())
         menu.addItem(withTitle: "Refresh", action: #selector(refreshAction), keyEquivalent: "r").target = self
+
+        let agents = NSMenuItem(title: "Agents", action: nil, keyEquivalent: "")
+        let agentsMenu = NSMenu()
+        let on = enabled
+        for p in Provider.all {
+            let it = NSMenuItem(title: p.name, action: #selector(toggleAgent(_:)), keyEquivalent: "")
+            it.target = self
+            it.state = on.contains(p.id) ? .on : .off
+            it.representedObject = p.id
+            agentsMenu.addItem(it)
+        }
+        agentsMenu.addItem(.separator())
+        let hint = NSMenuItem(title: "Pick agents per widget: right-click it → Edit Widget", action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        agentsMenu.addItem(hint)
+        agents.submenu = agentsMenu
+        menu.addItem(agents)
 
         let integrations = NSMenuItem(title: "Integrations", action: nil, keyEquivalent: "")
         let sub = NSMenu()
@@ -281,6 +350,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(login)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    @objc private func toggleAgent(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        var on = enabled
+        if on.contains(id) { on.removeAll { $0 == id } } else { on.append(id) }
+        enabled = on
+        refresh(force: true)
     }
 
     @objc private func refreshAction() { refresh(force: true); reloadSessions() }

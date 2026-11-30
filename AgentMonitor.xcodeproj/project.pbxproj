@@ -21,6 +21,7 @@
 		77863AC7C4816E66CB1D0BF9 /* AgentWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 427E6F225B8025F98E1C3487 /* AgentWidget.swift */; };
 		C5937E7DCBB82FFF37444836 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 27BAD8B7F3D4E3C8DBF9C21F /* Assets.xcassets */; };
 		D7A5673BB528707A0B3DE366 /* HookInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B15041E92A73E11E2B796C4 /* HookInstaller.swift */; };
+		D90D8728DADCA96227F641F3 /* AgentsIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4391E4532B2E638571EE0782 /* AgentsIntent.swift */; };
 		FD538E489D03C0385065963F /* Jumper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1661C994A8A6365D8F4B91C9 /* Jumper.swift */; };
 		FDC1096DFE08CB6BBB5809EC /* WidgetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DA5F3FAE7528942D5EE6CBD /* WidgetViews.swift */; };
 /* End PBXBuildFile section */
@@ -55,6 +56,7 @@
 		27BAD8B7F3D4E3C8DBF9C21F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		2FE57573F8C0E94881FEE3F2 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		427E6F225B8025F98E1C3487 /* AgentWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentWidget.swift; sourceTree = "<group>"; };
+		4391E4532B2E638571EE0782 /* AgentsIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsIntent.swift; sourceTree = "<group>"; };
 		4DA5F3FAE7528942D5EE6CBD /* WidgetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetViews.swift; sourceTree = "<group>"; };
 		5B60FB0F7778D0A2D29E0486 /* Hook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Hook.swift; sourceTree = "<group>"; };
 		5D641AF7BAAA10DC70F0DDE6 /* AgentMonitorWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AgentMonitorWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -119,6 +121,7 @@
 			isa = PBXGroup;
 			children = (
 				7CB405E29ACC5BBA56BCBD60 /* AgentMonitorWidget.entitlements */,
+				4391E4532B2E638571EE0782 /* AgentsIntent.swift */,
 				427E6F225B8025F98E1C3487 /* AgentWidget.swift */,
 				74E611217BACF18A4FCDAE40 /* Info.plist */,
 				832D0D1441A4DB63467DD71D /* RefreshIntent.swift */,
@@ -247,6 +250,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				77863AC7C4816E66CB1D0BF9 /* AgentWidget.swift in Sources */,
+				D90D8728DADCA96227F641F3 /* AgentsIntent.swift in Sources */,
 				6C541B0C1722F0F25CF392A9 /* Model.swift in Sources */,
 				2ED7ED0AD01C3EAC851D14DB /* RefreshIntent.swift in Sources */,
 				4D7152AFE87137001B04CAC3 /* Sessions.swift in Sources */,

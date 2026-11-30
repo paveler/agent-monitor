@@ -10,9 +10,10 @@ private func minuteEntries(_ make: (Date) -> Entry) -> Timeline<Entry> {
 }
 
 private func liveEntry(_ date: Date) -> Entry {
-    Entry(date: date,
-          snapshot: SharedStore.load() ?? Snapshot(),
-          waiting: SessionStore.visible(SessionStore.loadWaiting(), now: date))
+    let snap = SharedStore.load() ?? Snapshot()
+    return Entry(date: date, snapshot: snap,
+                 waiting: SessionStore.visible(SessionStore.loadWaiting(), now: date),
+                 agents: snap.enabled)
 }
 
 extension AgentSession {
@@ -24,13 +25,24 @@ extension AgentSession {
     ]
 }
 
-struct LimitsProvider: TimelineProvider {
+struct LimitsProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> Entry { Entry(date: Date(), snapshot: .placeholder, waiting: AgentSession.demo) }
-    func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-        completion(context.isPreview ? placeholder(in: context) : liveEntry(Date()))
+
+    private func entry(_ date: Date, _ config: LimitsConfigIntent) -> Entry {
+        var e = liveEntry(date)
+        e.agents = config.resolvedAgents(e.snapshot)
+        return e
     }
-    func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
-        completion(minuteEntries(liveEntry))
+    func snapshot(for config: LimitsConfigIntent, in context: Context) async -> Entry {
+        if context.isPreview {
+            var e = placeholder(in: context)
+            e.agents = config.agents?.isEmpty == false ? config.resolvedAgents(e.snapshot) : e.agents
+            return e
+        }
+        return entry(Date(), config)
+    }
+    func timeline(for config: LimitsConfigIntent, in context: Context) async -> Timeline<Entry> {
+        minuteEntries { entry($0, config) }
     }
 }
 
@@ -46,12 +58,12 @@ struct WaitingProvider: TimelineProvider {
 
 struct AgentMonitorWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "AgentMonitorWidget", provider: LimitsProvider()) { entry in
+        AppIntentConfiguration(kind: "AgentMonitorWidget", intent: LimitsConfigIntent.self, provider: LimitsProvider()) { entry in
             AgentWidgetView(entry: entry)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Agent Limits")
-        .description("5-hour and weekly usage limits for Claude and Codex. Large size also lists agents waiting on you.")
+        .description("Usage limits for Claude, Codex and Kimi. Right-click → Edit Widget to pick the agents. Large size also lists agents waiting on you.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }

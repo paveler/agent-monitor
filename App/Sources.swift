@@ -228,6 +228,151 @@ enum CodexSource {
     }
 }
 
+enum KimiSource {
+    /// Kimi Code keeps its OAuth token in ~/.kimi-code/credentials/<name>.json. The access token lives
+    /// 15 minutes and Kimi refreshes it only while it runs, so we refresh it ourselves the same way,
+    /// under Kimi's own refresh lock (proper-lockfile: a `<name>.lock` directory next to oauth/<name>),
+    /// and write the rotated tokens back so Kimi keeps working.
+    static let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".kimi-code")
+    static let clientID = "17e5f671-d194-4dfb-9706-5516cb48c098"
+    private static var lastRefreshAttempt = Date.distantPast
+
+    static var isInstalled: Bool { FileManager.default.fileExists(atPath: home.path) }
+
+    /// base_url / oauth_host of the managed provider (the region differs: api.kimi.ai vs api.kimi.com).
+    private static func config() -> (base: String, oauth: String) {
+        let text = (try? String(contentsOf: home.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
+        func first(_ pattern: String) -> String? {
+            guard let re = try? NSRegularExpression(pattern: pattern),
+                  let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let r = Range(m.range(at: 1), in: text) else { return nil }
+            return String(text[r])
+        }
+        let base = first(#"base_url\s*=\s*"(https://[^"]+/coding/v1)/?""#) ?? "https://api.kimi.com/coding/v1"
+        let oauth = first(#"oauth_host\s*=\s*"(https://[^"]+?)/?""#) ?? "https://auth.kimi.com"
+        return (base, oauth)
+    }
+
+    /// The newest credentials file (there is one per signed-in profile).
+    private static func credentialsFile() -> URL? {
+        let dir = home.appendingPathComponent("credentials")
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return files.filter { $0.pathExtension == "json" }.max { a, b in
+            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return da < db
+        }
+    }
+
+    private static func read(_ url: URL) -> [String: Any]? {
+        guard let d = try? Data(contentsOf: url) else { return nil }
+        return try? JSONSerialization.jsonObject(with: d) as? [String: Any]
+    }
+
+    enum TokenResult { case ok(String), missing, expired }
+
+    static func token() async -> TokenResult {
+        guard let file = credentialsFile(), let creds = read(file), let tok = creds["access_token"] as? String else { return .missing }
+        if let exp = Fetch.num(creds["expires_at"]), exp > Date().timeIntervalSince1970 + 60 { return .ok(tok) }
+        return await refresh(file) ?? .expired
+    }
+
+    private static func refresh(_ file: URL) async -> TokenResult? {
+        guard Date().timeIntervalSince(lastRefreshAttempt) > 60 else { return nil }
+        lastRefreshAttempt = Date()
+        let name = file.deletingPathExtension().lastPathComponent
+        let target = home.appendingPathComponent("oauth/\(name)")
+        guard let unlock = lock(target) else { return nil }   // Kimi is refreshing right now: next round
+        defer { unlock() }
+
+        // Re-read under the lock: Kimi may have just refreshed it.
+        guard var creds = read(file), let refreshToken = creds["refresh_token"] as? String else { return nil }
+        if let exp = Fetch.num(creds["expires_at"]), exp > Date().timeIntervalSince1970 + 60,
+           let tok = creds["access_token"] as? String { return .ok(tok) }
+
+        var req = URLRequest(url: URL(string: config().oauth + "/api/oauth/token")!)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let id = try? String(contentsOf: home.appendingPathComponent("device_id"), encoding: .utf8) {
+            req.setValue(id.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "X-Msh-Device-Id")
+        }
+        let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        func enc(_ v: String) -> String { v.addingPercentEncoding(withAllowedCharacters: safe) ?? v }
+        req.httpBody = "client_id=\(enc(clientID))&grant_type=refresh_token&refresh_token=\(enc(refreshToken))".data(using: .utf8)
+        req.timeoutInterval = 20
+        guard let j = try? await Fetch.json(req), let access = j["access_token"] as? String,
+              let newRefresh = j["refresh_token"] as? String, let expiresIn = Fetch.num(j["expires_in"]) else {
+            NSLog("AgentMonitor: Kimi token refresh failed")
+            return nil
+        }
+        creds["access_token"] = access
+        creds["refresh_token"] = newRefresh
+        creds["expires_in"] = Int(expiresIn)
+        creds["expires_at"] = Int(Date().timeIntervalSince1970 + expiresIn)
+        if let s = j["scope"] as? String { creds["scope"] = s }
+        if let t = j["token_type"] as? String { creds["token_type"] = t }
+        if let data = try? JSONSerialization.data(withJSONObject: creds, options: [.withoutEscapingSlashes]) {
+            do {
+                try data.write(to: file, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            } catch {
+                NSLog("AgentMonitor: couldn't save the refreshed Kimi token: \(error)")
+            }
+        }
+        return .ok(access)
+    }
+
+    /// proper-lockfile compatible: mkdir `<target>.lock`; a lock untouched for over 5 s is stale.
+    private static func lock(_ target: URL) -> (() -> Void)? {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: target.path) { fm.createFile(atPath: target.path, contents: Data()) }
+        let lockPath = target.path + ".lock"
+        if mkdir(lockPath, 0o755) != 0 {
+            let m = (try? fm.attributesOfItem(atPath: lockPath)[.modificationDate] as? Date) ?? .distantPast
+            guard Date().timeIntervalSince(m) > 5 else { return nil }
+            rmdir(lockPath)
+            guard mkdir(lockPath, 0o755) == 0 else { return nil }
+        }
+        return { rmdir(lockPath) }
+    }
+
+    static func fetch() async -> FetchOutcome {
+        let tok: String
+        switch await token() {
+        case .ok(let t): tok = t
+        case .missing: return .failed(reason: "Not signed in to Kimi Code", auth: true)
+        case .expired: return .failed(reason: "Token expired: open Kimi Code")
+        }
+        var req = URLRequest(url: URL(string: config().base + "/usages")!)
+        req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.timeoutInterval = 15
+        do {
+            let j = try await Fetch.json(req)
+            let u = j["usages"] as? [String: Any] ?? [:]
+            func lim(_ k: String) -> Limit? {
+                guard let w = u[k] as? [String: Any], let r = Fetch.num(w["used_ratio"]) else { return nil }
+                return Limit(percent: r * 100, resetsAt: Fetch.isoDate(w["reset_time"]))
+            }
+            // Plans have a 5-hour window plus either a weekly or a monthly one.
+            var usage = AgentUsage(fiveHour: lim("limit_5h") ?? Limit(), fetchedAt: Date())
+            if let w = lim("limit_7d") { usage.week = w }
+            else if let m = lim("limit_month_total") ?? lim("limit_month_code") { usage.week = m; usage.longLabel = "month" }
+            return usage.hasData ? .ok(usage) : .failed(reason: "No usage data")
+        } catch let e as HTTPError where e.status == 401 {
+            return .failed(reason: "Signed out: run /login in Kimi Code", auth: true)
+        } catch let e as HTTPError where e.status == 429 {
+            return .failed(reason: "Rate limited", rateLimited: true, retryAfter: e.retryAfter)
+        } catch let e as HTTPError {
+            return .failed(reason: "Server error \(e.status)")
+        } catch {
+            return .failed(reason: "Offline")
+        }
+    }
+}
+
 private extension Data {
     var trimmingTrailingNewline: Data { last == 0x0A ? dropLast() : self }
 }

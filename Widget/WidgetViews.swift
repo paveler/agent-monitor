@@ -7,13 +7,16 @@ struct Entry: TimelineEntry {
     let date: Date
     var snapshot = Snapshot()
     var waiting: [AgentSession] = []
+    var agents: [String] = ["claude", "codex"]   // which agents the limits widget shows, in order
 }
 
 // MARK: - Views
 
 enum Palette {
-    static let claude = Color(red: 0.85, green: 0.47, blue: 0.34)   // terracotta
-    static let codex = Color(red: 0.36, green: 0.62, blue: 0.98)    // sky blue
+    static func tint(_ id: String) -> Color {
+        guard let c = Provider.get(id)?.rgb else { return .secondary }
+        return Color(red: c.0, green: c.1, blue: c.2)
+    }
     static func level(_ p: Double?, tint: Color) -> Color {
         guard let p else { return .secondary }
         if p >= 90 { return Color(red: 1, green: 0.33, blue: 0.3) }
@@ -29,21 +32,23 @@ struct Ring: View {
     let label: String
     let tint: Color
     let now: Date
+    var compact = false   // three agents side by side
 
     var body: some View {
         let p = limit.effectivePercent(at: now)
-        VStack(spacing: 6) {
+        let line: CGFloat = compact ? 5 : 6
+        VStack(spacing: compact ? 5 : 6) {
             ZStack {
-                Circle().stroke(.primary.opacity(0.1), lineWidth: 6)
+                Circle().stroke(.primary.opacity(0.1), lineWidth: line)
                 Circle()
                     .trim(from: 0, to: CGFloat((p ?? 0) / 100))
-                    .stroke(Palette.level(p, tint: tint), style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                    .stroke(Palette.level(p, tint: tint), style: StrokeStyle(lineWidth: line, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Text(pctText(p))
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .font(.system(size: compact ? 12 : 14, weight: .semibold, design: .rounded))
                     .monospacedDigit()
             }
-            .frame(width: 54, height: 54)
+            .frame(width: compact ? 42 : 54, height: compact ? 42 : 54)
             VStack(spacing: 1) {
                 Text(label).font(.system(size: 11, weight: .semibold))
                 Text(remaining(limit.resetsAt, now: now))
@@ -59,9 +64,13 @@ struct AgentHeader: View {
     let name: String
     let tint: Color
     var note: String? = nil   // e.g. "as of 16:15" when showing last known numbers
+    var stale = false         // no room for the note: a hollow dot says "not live"
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Circle().fill(tint).frame(width: 7, height: 7)
+            Group {
+                if stale { Circle().strokeBorder(tint, lineWidth: 1.5) } else { Circle().fill(tint) }
+            }
+            .frame(width: 7, height: 7)
             Text(name).font(.system(size: 13, weight: .semibold, design: .rounded))
             if let note {
                 Text(note).font(.system(size: 9.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
@@ -73,16 +82,18 @@ struct AgentHeader: View {
 struct MediumView: View {
     let entry: Entry
 
-    func column(_ name: String, _ tint: Color, _ u: AgentUsage) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            AgentHeader(name: name, tint: tint, note: u.staleNote)
+    func column(_ id: String, compact: Bool) -> some View {
+        let u = entry.snapshot[id], tint = Palette.tint(id)
+        return VStack(alignment: .leading, spacing: 10) {
+            AgentHeader(name: Provider.name(id), tint: tint, note: compact ? nil : u.staleNote,
+                        stale: compact && u.staleNote != nil)
             if let e = u.error {
                 Text(e).font(.system(size: 11)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                HStack(spacing: 12) {
-                    Ring(limit: u.fiveHour, label: "5 hours", tint: tint, now: entry.date)
-                    Ring(limit: u.week, label: "week", tint: tint, now: entry.date)
+                HStack(spacing: compact ? 7 : 12) {
+                    Ring(limit: u.fiveHour, label: compact ? "5h" : "5 hours", tint: tint, now: entry.date, compact: compact)
+                    Ring(limit: u.week, label: u.longName, tint: tint, now: entry.date, compact: compact)
                 }
             }
         }
@@ -90,12 +101,23 @@ struct MediumView: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            column("Claude", Palette.claude, entry.snapshot.claude)
-            Rectangle().fill(.primary.opacity(0.1)).frame(width: 1)
-            column("Codex", Palette.codex, entry.snapshot.codex)
+        let ids = entry.agents
+        HStack(alignment: .top, spacing: ids.count > 2 ? 9 : 14) {
+            if ids.isEmpty { NoAgents() }
+            ForEach(Array(ids.enumerated()), id: \.element) { i, id in
+                if i > 0 { Rectangle().fill(.primary.opacity(0.1)).frame(width: 1) }
+                column(id, compact: ids.count > 2)
+            }
         }
         .overlay(alignment: .topTrailing) { UpdatedBadge(updated: entry.snapshot.updated, now: entry.date) }
+    }
+}
+
+struct NoAgents: View {
+    var body: some View {
+        Text("No agents turned on. Pick them in the Agent Monitor menu or in Edit Widget.")
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
@@ -143,22 +165,31 @@ struct SmallView: View {
         }
     }
 
-    func block(_ name: String, _ tint: Color, _ u: AgentUsage) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            AgentHeader(name: name, tint: tint, note: u.staleNote)
+    func block(_ id: String, compact: Bool) -> some View {
+        let u = entry.snapshot[id], tint = Palette.tint(id)
+        return VStack(alignment: .leading, spacing: compact ? 3 : 5) {
+            AgentHeader(name: Provider.name(id), tint: tint, note: compact ? nil : u.staleNote,
+                        stale: compact && u.staleNote != nil)
             if let e = u.error {
-                Text(e).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
+                Text(e).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(compact ? 1 : 2)
+            } else if compact {
+                // Three agents: both windows on one line, no countdowns.
+                HStack(spacing: 8) {
+                    bar("5h", u.fiveHour, tint)
+                    bar(u.longName == "week" ? "wk" : "mo", u.week, tint)
+                }
             } else {
                 bar("5h · " + remaining(u.fiveHour.resetsAt, now: entry.date), u.fiveHour, tint)
-                bar("week · " + remaining(u.week.resetsAt, now: entry.date), u.week, tint)
+                bar(u.longName + " · " + remaining(u.week.resetsAt, now: entry.date), u.week, tint)
             }
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            block("Claude", Palette.claude, entry.snapshot.claude)
-            block("Codex", Palette.codex, entry.snapshot.codex)
+        let ids = entry.agents
+        VStack(alignment: .leading, spacing: ids.count > 2 ? 8 : 10) {
+            if ids.isEmpty { NoAgents() }
+            ForEach(ids, id: \.self) { block($0, compact: ids.count > 2) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay(alignment: .topTrailing) { UpdatedBadge(updated: entry.snapshot.updated, now: entry.date) }
@@ -202,7 +233,7 @@ struct WaitingRow: View {
     var body: some View {
         Link(destination: s.openURL) {
             HStack(alignment: .top, spacing: 8) {
-                Circle().fill(s.agent == "claude" ? Palette.claude : Palette.codex)
+                Circle().fill(Palette.tint(s.agent))
                     .frame(width: 7, height: 7)
                     .padding(.top, 5)
                 VStack(alignment: .leading, spacing: 1) {
