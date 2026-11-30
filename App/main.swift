@@ -17,8 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let claudeInterval: TimeInterval = 300
     private var claudeNext = Date.distantPast
     private var claudeBackoff: TimeInterval = 0
-    // Kimi and Grok: same 5-min cadence; their tokens are refreshed under the agents' own locks.
-    private static let pollInterval: TimeInterval = 300
+    // Kimi and Grok: every minute; their tokens are refreshed under the agents' own locks.
+    private static let pollInterval: TimeInterval = 60
     private var pollNext: [String: Date] = [:]
     private var pollBackoff: [String: TimeInterval] = [:]
     private static let polled: [(id: String, fetch: () async -> FetchOutcome)] = [
@@ -59,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         refresh()
-        Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { _ in
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
             Task { @MainActor in self.refresh() }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
@@ -170,7 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         pollBackoff[p.id] = b
                         pollNext[p.id] = now.addingTimeInterval(max(retryAfter ?? 0, b))
                     } else {
-                        pollNext[p.id] = now.addingTimeInterval(auth ? Self.pollInterval : 120)
+                        pollNext[p.id] = now.addingTimeInterval(auth ? 300 : 120)
                     }
                     if !auth, let prev, prev.hasData, prev.error == nil { next[p.id] = prev.failed(reason) }
                     else { next[p.id] = AgentUsage(error: reason) }
