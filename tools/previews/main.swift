@@ -50,6 +50,7 @@ struct Card<Content: View>: View {
 func medium(_ dark: Bool) -> some View { Card(width: 344, height: 162, dark: dark) { MediumView(entry: entry) } }
 func small(_ dark: Bool) -> some View { Card(width: 162, height: 162, dark: dark) { SmallView(entry: entry) } }
 func large(_ dark: Bool) -> some View { Card(width: 344, height: 354, dark: dark) { LargeView(entry: entry) } }
+func extraLarge(_ dark: Bool) -> some View { Card(width: 714, height: 354, dark: dark) { ExtraLargeView(entry: entry) } }
 func waitingMedium(_ dark: Bool) -> some View {
     Card(width: 344, height: 162, dark: dark) {
         VStack(alignment: .leading, spacing: 10) {
@@ -208,6 +209,7 @@ MainActor.assumeIsolated {
             }
         }
     }, "waiting.png")
+    save(Backdrop { extraLarge(true) }, "extralarge.png")
 }
 
 MainActor.assumeIsolated { renderDemoFrames("build/demo-frames") }

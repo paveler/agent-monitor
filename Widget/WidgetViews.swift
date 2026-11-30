@@ -81,6 +81,7 @@ struct AgentHeader: View {
 
 struct MediumView: View {
     let entry: Entry
+    var roomy = false   // extra large: full-size rings even for three agents
 
     func column(_ id: String, compact: Bool) -> some View {
         let u = entry.snapshot[id], tint = Palette.tint(id)
@@ -95,6 +96,7 @@ struct MediumView: View {
                     Ring(limit: u.fiveHour, label: compact ? "5h" : "5 hours", tint: tint, now: entry.date, compact: compact)
                     Ring(limit: u.week, label: u.longName, tint: tint, now: entry.date, compact: compact)
                 }
+                .frame(maxWidth: .infinity, alignment: roomy ? .center : .leading)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -102,11 +104,12 @@ struct MediumView: View {
 
     var body: some View {
         let ids = entry.agents
-        HStack(alignment: .top, spacing: ids.count > 2 ? 9 : 14) {
+        let compact = ids.count > (roomy ? 4 : 2)
+        HStack(alignment: .top, spacing: compact ? 9 : 14) {
             if ids.isEmpty { NoAgents() }
             ForEach(Array(ids.enumerated()), id: \.element) { i, id in
                 if i > 0 { Rectangle().fill(.primary.opacity(0.1)).frame(width: 1) }
-                column(id, compact: ids.count > 2)
+                column(id, compact: compact)
             }
         }
         .overlay(alignment: .topTrailing) { UpdatedBadge(updated: entry.snapshot.updated, now: entry.date) }
@@ -203,6 +206,7 @@ struct AgentWidgetView: View {
         switch family {
         case .systemSmall: SmallView(entry: entry)
         case .systemLarge: LargeView(entry: entry)
+        case .systemExtraLarge: ExtraLargeView(entry: entry)
         default: MediumView(entry: entry)
         }
     }
@@ -216,6 +220,26 @@ struct LargeView: View {
             MediumView(entry: entry).frame(height: 128)
             Rectangle().fill(.primary.opacity(0.1)).frame(height: 1)
             WaitingList(sessions: entry.waiting, now: entry.date, max: 4)
+        }
+    }
+}
+
+/// Extra large (two large widths): full-size rings for every agent, the waiting list in two columns.
+struct ExtraLargeView: View {
+    let entry: Entry
+    var body: some View {
+        let list = entry.waiting
+        VStack(alignment: .leading, spacing: 14) {
+            MediumView(entry: entry, roomy: true).frame(height: 128)
+            Rectangle().fill(.primary.opacity(0.1)).frame(height: 1)
+            if list.count <= 4 {
+                WaitingList(sessions: list, now: entry.date, max: 4)
+            } else {
+                HStack(alignment: .top, spacing: 24) {
+                    WaitingList(sessions: Array(list.prefix(4)), now: entry.date, max: 4)
+                    WaitingList(sessions: Array(list.dropFirst(4)), now: entry.date, max: 4)
+                }
+            }
         }
     }
 }

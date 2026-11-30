@@ -60,7 +60,7 @@ And when you run several agents at once, they quietly stall: one wants approval 
 
 - **Real WidgetKit widget.** It lives in the widget gallery and snaps to the desktop grid like Weather or Calendar.
 - **Pick your agents.** Claude, Codex and Kimi Code. Turn agents on or off in the menu (**Agents**). **Agent Limits** shows the agents turned on in the menu; **Agent Limits (Custom)** shows the ones you pick: right-click it → **Edit Widget**. Up to three agents fit one widget.
-- **Three sizes.** Medium shows rings, small shows compact bars, large adds the waiting list.
+- **Four sizes.** Medium shows rings, small shows compact bars, large adds the waiting list, extra large gives every agent full-size rings.
 - **Countdowns.** Time until each window resets, updated every minute.
 - **Freshness and ⟳.** The corner shows how old the numbers are ("3m ago"). Click it to fetch fresh ones; the widget redraws right away. If a fetch fails, the last known numbers stay, marked "as of 16:15".
 - **Color warnings.** Each ring turns amber at 75% and red at 90%.

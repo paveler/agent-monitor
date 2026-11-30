@@ -76,8 +76,8 @@ struct AgentMonitorWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Agent Limits")
-        .description("Usage limits for the agents turned on in the menu bar app. Large size also lists agents waiting on you.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .description("Usage limits for the agents turned on in the menu bar app. Large sizes also list agents waiting on you.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
     }
 }
 
@@ -88,8 +88,8 @@ struct CustomLimitsWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Agent Limits (Custom)")
-        .description("Usage limits for the agents you pick: right-click → Edit Widget. Large size also lists agents waiting on you.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .description("Usage limits for the agents you pick: right-click → Edit Widget. Large sizes also list agents waiting on you.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
     }
 }
 
