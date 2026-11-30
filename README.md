@@ -149,7 +149,7 @@ The script builds the app, copies it to `/Applications` and launches it. To upda
 | Claude | Claude Code's OAuth token in the macOS Keychain          | `api.anthropic.com/api/oauth/usage` |
 | Codex  | Codex CLI's token in `~/.codex/auth.json`                | `chatgpt.com/backend-api/wham/usage`, falling back to the latest `rate_limits` event in `~/.codex/sessions` |
 | Kimi   | Kimi Code's OAuth token in `~/.kimi-code/credentials/`   | `<base_url>/usages` (`api.kimi.ai` or `api.kimi.com`, from `~/.kimi-code/config.toml`): a 5-hour window plus a weekly or monthly one, depending on the plan |
-| Grok   | Grok CLI's OIDC login in `~/.grok/auth.json`             | `cli-chat-proxy.grok.com/v1/billing?format=credits`: monthly credits (Grok has no 5-hour window) |
+| Grok   | Grok CLI's OIDC login in `~/.grok/auth.json`             | `cli-chat-proxy.grok.com/v1/billing?format=credits`: credits for the weekly or monthly period of your plan (Grok has no 5-hour window) |
 
 Widgets are sandboxed and can't read the Keychain or `~/.codex`. So a small menu bar app does the fetching, writes a JSON snapshot, and the widget only has read access to that one folder.
 
@@ -178,7 +178,7 @@ Both agents support lifecycle hooks with nearly the same events. The installed h
 - **The usage endpoints are undocumented.** They're what the official tools use internally, and they can change without notice. If a number disappears after an update, please open an issue.
 - **Claude tokens expire.** Agent Monitor uses Claude Code CLI's token, which the CLI refreshes only while it runs (the Claude desktop app has its own login). When the token has expired, Agent Monitor refreshes it the same way the CLI does and writes it back to the Keychain, so both keep working. If that fails, the widget says *Token expired*: run `claude` in Terminal once.
 - **Kimi tokens live 15 minutes.** Kimi Code refreshes its token only while it runs, so Agent Monitor refreshes it itself, taking the same lock Kimi uses so the two never refresh at once. If Kimi signs you out, the widget says so: run `/login` in Kimi Code. Kimi's *Waiting on you* isn't supported yet.
-- **Grok works the same way**, with a 6-hour token. If its refresh token has been revoked (Grok unused for a while), the widget says *Signed out*: run `grok login`. Grok shows one ring, monthly credits.
+- **Grok works the same way**, with a 6-hour token. If its refresh token has been revoked (Grok unused for a while), the widget says *Signed out*: run `grok login`. Grok shows one ring: credits used in the current weekly or monthly period.
 - **Widgets lag; the menu bar doesn't.** macOS limits how often widgets redraw on their own, roughly every 15–30 minutes for an app in the background. Click ⟳ in the widget to force a redraw with fresh numbers. The menu bar is always live.
 - **Claude's usage endpoint rate-limits.** Agent Monitor polls it every 5 minutes and backs off on HTTP 429, so the Claude numbers can be a few minutes behind the Claude app.
 - **Exact jumping works in the Claude and Codex apps, Terminal and iTerm2.** For terminals, macOS asks once to let Agent Monitor control them (Automation). Other hosts are brought to the front without selecting the session. The Claude and Codex deep links aren't documented APIs and may change.

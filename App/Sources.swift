@@ -475,11 +475,14 @@ enum GrokSource {
         req.timeoutInterval = 15
         do {
             let j = try await Fetch.json(req)
-            guard let pct = Fetch.num(find("creditUsagePercent", in: j)) else { return .failed(reason: "No usage data") }
-            let percent = pct   // 0…100, per the field name; verify against /usage in Grok
-            let period = find("currentPeriod", in: j) as? [String: Any]
-            let reset = date(period?["end"]) ?? date(find("billingPeriodEnd", in: j))
-            return .ok(AgentUsage(week: Limit(percent: percent, resetsAt: reset), fetchedAt: Date(), longLabel: "month"))
+            guard let config = j["config"] as? [String: Any] else { return .failed(reason: "No usage data") }
+            // Proto3 JSON leaves out zero values: no creditUsagePercent means nothing used yet.
+            let percent = Fetch.num(config["creditUsagePercent"]) ?? 0
+            let period = config["currentPeriod"] as? [String: Any]
+            let reset = date(period?["end"]) ?? date(config["billingPeriodEnd"])
+            let weekly = (period?["type"] as? String)?.contains("WEEKLY") ?? false
+            return .ok(AgentUsage(week: Limit(percent: percent, resetsAt: reset), fetchedAt: Date(),
+                                  longLabel: weekly ? nil : "month"))
         } catch let e as HTTPError where e.status == 401 || e.status == 403 {
             return .failed(reason: "Signed out: run grok login", auth: true)
         } catch let e as HTTPError where e.status == 429 {
@@ -496,16 +499,6 @@ enum GrokSource {
         if let d = Fetch.isoDate(v) { return d }
         guard let n = Fetch.num(v) else { return nil }
         return Date(timeIntervalSince1970: n > 1e12 ? n / 1000 : n)
-    }
-
-    private static func find(_ key: String, in v: Any) -> Any? {
-        if let d = v as? [String: Any] {
-            if let x = d[key] { return x }
-            for (_, x) in d { if let r = find(key, in: x) { return r } }
-        } else if let a = v as? [Any] {
-            for x in a { if let r = find(key, in: x) { return r } }
-        }
-        return nil
     }
 }
 
