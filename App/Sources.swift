@@ -56,9 +56,20 @@ enum ClaudeSource {
 
     enum TokenResult { case ok(String), missing, expired }
 
+    /// The Keychain account the CLI uses: $USER (or the login name), "claude-code-user" if it has odd characters.
+    /// There can be several items with this service (other tools leave ones under "unknown"), so always pass it.
+    static let account: String = {
+        let n = ProcessInfo.processInfo.environment["USER"].flatMap { $0.isEmpty ? nil : $0 } ?? NSUserName()
+        return n.range(of: "^[a-zA-Z0-9._-]+$", options: .regularExpression) != nil ? n : "claude-code-user"
+    }()
+
+    private static func readRaw() -> Data? {
+        guard let out = security(["find-generic-password", "-a", account, "-s", service, "-w"]), out.status == 0 else { return nil }
+        return out.data
+    }
+
     static func readCredentials() -> [String: Any]? {
-        guard let out = security(["find-generic-password", "-s", service, "-w"]), out.status == 0 else { return nil }
-        return try? JSONSerialization.jsonObject(with: out.data) as? [String: Any]
+        readRaw().flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
     }
 
     static func token() async -> TokenResult {
@@ -74,7 +85,7 @@ enum ClaudeSource {
         guard Date().timeIntervalSince(lastRefreshAttempt) > 600 else { return nil }
         lastRefreshAttempt = Date()
         // Re-read right before: the CLI may have just refreshed it.
-        guard let original = security(["find-generic-password", "-s", service, "-w"])?.data,
+        guard let original = readRaw(),
               var creds = try? JSONSerialization.jsonObject(with: original) as? [String: Any], var oauth = creds["claudeAiOauth"] as? [String: Any],
               let refreshToken = oauth["refreshToken"] as? String else { return nil }
         if let e = Fetch.num(oauth["expiresAt"]), e / 1000 > Date().timeIntervalSince1970,
@@ -107,7 +118,7 @@ enum ClaudeSource {
 
     private static func write(_ data: Data) -> Bool {
         let hex = data.map { String(format: "%02x", $0) }.joined()
-        return security(["add-generic-password", "-U", "-a", NSUserName(), "-s", service, "-X", hex])?.status == 0
+        return security(["add-generic-password", "-U", "-a", account, "-s", service, "-X", hex])?.status == 0
     }
 
     private static func security(_ args: [String], input: Data? = nil) -> (status: Int32, data: Data)? {
