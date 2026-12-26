@@ -8,6 +8,10 @@ import AppKit
 @MainActor
 enum Jumper {
     static func open(_ s: AgentSession) {
+        if s.isCodexDesktopResult, let url = codexThreadURL(s.sessionId) {
+            NSWorkspace.shared.open(url)
+            return
+        }
         guard let pid = s.pid else { return }
         guard let app = hostApp(pid) else { return }
         if let url = deepLink(s, host: app) {
@@ -25,11 +29,15 @@ enum Jumper {
                   local.range(of: ClaudeDesktop.localIdPattern, options: .regularExpression) != nil else { return nil }
             return URL(string: "claude://code/continue?session=\(local)")
         case "com.openai.codex":
-            guard UUID(uuidString: s.sessionId) != nil else { return nil }
-            return URL(string: "codex://threads/\(s.sessionId.lowercased())")
+            return codexThreadURL(s.sessionId)
         default:
             return nil
         }
+    }
+
+    private static func codexThreadURL(_ id: String) -> URL? {
+        guard UUID(uuidString: id) != nil else { return nil }
+        return URL(string: "codex://threads/\(id.lowercased())")
     }
 
     /// `NSRunningApplication.activate()` is ignored for a background app on macOS 14+ (cooperative activation),

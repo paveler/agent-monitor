@@ -8,14 +8,20 @@ struct AgentEntity: AppEntity {
 
     static var typeDisplayRepresentation: TypeDisplayRepresentation = "Agent"
     static var defaultQuery = AgentQuery()
-    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(Provider.name(id))") }
+    var displayRepresentation: DisplayRepresentation {
+        let name = SharedStore.load()?.agentName(id) ?? Provider.name(id)
+        return DisplayRepresentation(title: "\(name)")
+    }
 }
 
 struct AgentQuery: EntityQuery {
     func entities(for identifiers: [String]) async throws -> [AgentEntity] {
         identifiers.filter { Provider.get($0) != nil }.map(AgentEntity.init)
     }
-    func suggestedEntities() async throws -> [AgentEntity] { Provider.all.map { AgentEntity(id: $0.id) } }
+    func suggestedEntities() async throws -> [AgentEntity] {
+        let snapshot = SharedStore.load() ?? Snapshot()
+        return snapshot.displayAgents(Provider.all.map(\.id)).map(AgentEntity.init)
+    }
 }
 
 struct LimitsConfigIntent: WidgetConfigurationIntent {
@@ -31,8 +37,7 @@ struct LimitsConfigIntent: WidgetConfigurationIntent {
 extension LimitsConfigIntent {
     /// Picked agents in order, or the menu's when none are picked. Each size shows as many as fit.
     func resolvedAgents(_ snapshot: Snapshot) -> [String] {
-        var ids: [String] = []
-        for a in agents ?? [] where !ids.contains(a.id) { ids.append(a.id) }
-        return ids.isEmpty ? snapshot.enabled : ids
+        let ids = agents?.map(\.id) ?? []
+        return ids.isEmpty ? snapshot.enabled : snapshot.displayAgents(ids)
     }
 }

@@ -17,46 +17,118 @@ enum Palette {
         guard let c = Provider.get(id)?.rgb else { return .secondary }
         return Color(red: c.0, green: c.1, blue: c.2)
     }
-    static func level(_ p: Double?, tint: Color) -> Color {
-        guard let p else { return .secondary }
-        if p >= 90 { return Color(red: 1, green: 0.33, blue: 0.3) }
-        if p >= 75 { return Color(red: 1, green: 0.66, blue: 0.2) }
-        return tint
-    }
+    static let ahead = Color(red: 0.96, green: 0.60, blue: 0.18)
+    static let exhausted = Color(red: 1, green: 0.33, blue: 0.3)
 }
 
 func pctText(_ p: Double?) -> String { p.map { "\(Int($0.rounded()))%" } ?? "—" }
 
-struct Ring: View {
+struct LimitMeter: View {
     let limit: Limit
     let label: String
     let tint: Color
     let now: Date
-    var compact = false   // three agents side by side
+    let fallbackDuration: TimeInterval?
+    var estimated = false
+    var compact = false
+    var showsInlineTime = true
 
     var body: some View {
-        let p = limit.effectivePercent(at: now)
-        let line: CGFloat = compact ? 5 : 6
-        VStack(spacing: compact ? 5 : 6) {
-            ZStack {
-                Circle().stroke(.primary.opacity(0.1), lineWidth: line)
-                Circle()
-                    .trim(from: 0, to: CGFloat((p ?? 0) / 100))
-                    .stroke(Palette.level(p, tint: tint), style: StrokeStyle(lineWidth: line, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text(pctText(p))
-                    .font(.system(size: compact ? 12 : 14, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-            }
-            .frame(width: compact ? 42 : 54, height: compact ? 42 : 54)
-            VStack(spacing: 1) {
-                Text(label).font(.system(size: 11, weight: .semibold))
-                Text(remaining(limit.resetsAt, now: now))
-                    .font(.system(size: 10, weight: .medium))
-                    .monospacedDigit()
+        let used = limit.effectivePercent(at: now).flatMap { $0.isFinite ? $0 : nil }
+        let elapsed = limit.elapsedPercent(at: now, fallbackDuration: fallbackDuration)
+        let elapsedText = (estimated ? "≈" : "") + pctText(elapsed)
+        let countdown = remaining(limit.resetsAt, now: now)
+        let color = fillColor(used: used, elapsed: elapsed)
+        VStack(spacing: compact ? 2 : 3) {
+            HStack(spacing: 3) {
+                Text(label)
+                    .fontWeight(.medium)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                if compact, showsInlineTime {
+                    if elapsed != nil {
+                        HStack(spacing: 2) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 7))
+                            Text(elapsedText)
+                        }
+                        .fixedSize()
+                        .foregroundStyle(.secondary)
+                    }
+                    if limit.resetsAt != nil {
+                        Text(countdown)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 2)
+                    }
+                }
+                Spacer(minLength: 0)
+                Text(pctText(used))
+                    .fontWeight(.semibold)
+                    .fixedSize()
+            }
+            .font(.system(size: compact ? 9 : 11))
+            .monospacedDigit()
+            .lineLimit(1)
+
+            GeometryReader { geometry in
+                let fill = min(100, max(0, used ?? 0)) / 100
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.primary.opacity(0.10))
+                    Capsule().fill(color)
+                        .frame(width: geometry.size.width * fill)
+                }
+                .frame(height: compact ? 4 : 6)
+                .frame(maxHeight: .infinity)
+                .overlay(alignment: .leading) {
+                    if let elapsed {
+                        VStack(spacing: 2) {
+                            Capsule().fill(.primary)
+                            if estimated { Capsule().fill(.primary) }
+                        }
+                        .frame(width: 2, height: compact ? 8 : 10)
+                        .offset(x: (geometry.size.width - 2) * elapsed / 100)
+                    }
+                }
+            }
+            .frame(height: compact ? 8 : 10)
+
+            if !compact {
+                HStack(spacing: 3) {
+                    if elapsed != nil {
+                        Image(systemName: "clock")
+                            .font(.system(size: 8, weight: .medium))
+                        Text(elapsedText).fixedSize()
+                    }
+                    Spacer(minLength: 0)
+                    Text(countdown)
+                }
+                .font(.system(size: 9))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(accessibilityValue(used: used, elapsed: elapsed, countdown: countdown))
+    }
+
+    private func fillColor(used: Double?, elapsed: Double?) -> Color {
+        guard let used else { return tint }
+        if used >= 100 { return Palette.exhausted }
+        if let elapsed, used - elapsed >= 5 { return Palette.ahead }
+        return tint
+    }
+
+    private func accessibilityValue(used: Double?, elapsed: Double?, countdown: String) -> String {
+        var parts = [used.map { "\(pctText($0)) used" } ?? "Usage unavailable"]
+        parts.append(elapsed.map { (estimated ? "About " : "") + "\(pctText($0)) of window elapsed" }
+                     ?? "Elapsed time unavailable")
+        if limit.resetsAt != nil {
+            parts.append(countdown == "reset" ? "Window reset" : "Resets in \(countdown)")
+        }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -66,12 +138,16 @@ struct AgentHeader: View {
     var note: String? = nil   // e.g. "as of 16:15" when showing last known numbers
     var stale = false         // no room for the note: a hollow dot says "not live"
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(spacing: 6) {
             Group {
                 if stale { Circle().strokeBorder(tint, lineWidth: 1.5) } else { Circle().fill(tint) }
             }
             .frame(width: 7, height: 7)
-            Text(name).font(.system(size: 13, weight: .semibold, design: .rounded))
+            Text(name)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .lineLimit(1)
+                .minimumScaleFactor(name.count > 10 ? 0.75 : 1)
+                .layoutPriority(1)
             if let note {
                 Text(note).font(.system(size: 9.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -81,24 +157,22 @@ struct AgentHeader: View {
 
 struct MediumView: View {
     let entry: Entry
-    var roomy = false   // extra large: full-size rings even for three agents
+    var roomy = false
 
     func column(_ id: String, compact: Bool) -> some View {
         let u = entry.snapshot[id], tint = Palette.tint(id)
-        return VStack(alignment: .leading, spacing: 10) {
-            AgentHeader(name: Provider.name(id), tint: tint, note: compact ? nil : u.staleNote,
+        return VStack(alignment: .leading, spacing: 7) {
+            AgentHeader(name: entry.snapshot.agentName(id), tint: tint, note: compact ? nil : u.staleNote,
                         stale: compact && u.staleNote != nil)
             if let e = u.error {
-                Text(e).font(.system(size: 11)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                Text(e).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
             } else {
-                HStack(spacing: compact ? 7 : 12) {
-                    if u.hasShort {
-                        Ring(limit: u.fiveHour, label: compact ? "5h" : "5 hours", tint: tint, now: entry.date, compact: compact)
-                    }
-                    Ring(limit: u.week, label: u.longName, tint: tint, now: entry.date, compact: compact)
+                if u.hasShort {
+                    LimitMeter(limit: u.fiveHour, label: "5h", tint: tint, now: entry.date,
+                               fallbackDuration: 5 * 3600)
                 }
-                .frame(maxWidth: .infinity, alignment: roomy ? .center : .leading)
+                LimitMeter(limit: u.week, label: u.longName, tint: tint, now: entry.date,
+                           fallbackDuration: u.longFallbackDuration, estimated: u.longFallbackIsEstimated)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -107,14 +181,38 @@ struct MediumView: View {
     var body: some View {
         let ids = Array(entry.agents.prefix(roomy ? 5 : 3))
         let compact = ids.count > (roomy ? 4 : 2)
-        HStack(alignment: .top, spacing: compact ? 9 : 14) {
-            if ids.isEmpty { NoAgents() }
-            ForEach(Array(ids.enumerated()), id: \.element) { i, id in
-                if i > 0 { Rectangle().fill(.primary.opacity(0.1)).frame(width: 1) }
-                column(id, compact: compact)
+        let spacing: CGFloat = compact ? 8 : 14
+        VStack(spacing: 7) {
+            HStack(spacing: 5) {
+                if !ids.isEmpty {
+                    Capsule().fill(.secondary).frame(width: 12, height: 4)
+                        .accessibilityHidden(true)
+                    Text("Used")
+                    Capsule().fill(.primary).frame(width: 2, height: 9)
+                        .padding(.leading, 6)
+                        .accessibilityHidden(true)
+                    Text("Time elapsed")
+                }
+                Spacer(minLength: 0)
+                UpdatedBadge(updated: entry.snapshot.updated, now: entry.date)
+            }
+            .font(.system(size: 9, weight: .medium))
+            .foregroundStyle(.secondary)
+            if ids.isEmpty {
+                NoAgents()
+            } else {
+                GeometryReader { geometry in
+                    let separators = CGFloat(ids.count - 1)
+                    let columnWidth = max(0, (geometry.size.width - separators * (1 + 2 * spacing)) / CGFloat(ids.count))
+                    HStack(alignment: .top, spacing: spacing) {
+                        ForEach(Array(ids.enumerated()), id: \.element) { index, id in
+                            if index > 0 { Rectangle().fill(.primary.opacity(0.1)).frame(width: 1) }
+                            column(id, compact: compact).frame(width: columnWidth)
+                        }
+                    }
+                }
             }
         }
-        .overlay(alignment: .topTrailing) { UpdatedBadge(updated: entry.snapshot.updated, now: entry.date) }
     }
 }
 
@@ -130,10 +228,11 @@ struct NoAgents: View {
 struct UpdatedBadge: View {
     let updated: Date?
     let now: Date
+    var compact = false
     var body: some View {
         Button(intent: RefreshIntent()) {
             HStack(spacing: 3) {
-                Text(updated.map { let a = ago($0, now: now); return a == "now" ? "now" : "\(a) ago" } ?? "—")
+                Text(updated.map { let a = ago($0, now: now); return compact || a == "now" ? a : "\(a) ago" } ?? "—")
                     .monospacedDigit()
                 Image(systemName: "arrow.clockwise").font(.system(size: 8.5, weight: .bold))
             }
@@ -150,42 +249,37 @@ struct UpdatedBadge: View {
 struct SmallView: View {
     let entry: Entry
 
-    func bar(_ label: String, _ l: Limit, _ tint: Color) -> some View {
-        let p = l.effectivePercent(at: entry.date)
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(label).foregroundStyle(.secondary)
-                Spacer()
-                Text(pctText(p)).monospacedDigit().fontWeight(.semibold)
-            }
-            .font(.system(size: 10, weight: .medium))
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.primary.opacity(0.1))
-                    Capsule().fill(Palette.level(p, tint: tint))
-                        .frame(width: max(4, g.size.width * CGFloat((p ?? 0) / 100)))
-                }
-            }
-            .frame(height: 5)
-        }
+    func meter(_ label: String, _ limit: Limit, _ tint: Color, duration: TimeInterval?,
+               estimated: Bool = false, showsInlineTime: Bool = true) -> some View {
+        LimitMeter(limit: limit, label: label, tint: tint, now: entry.date,
+                   fallbackDuration: duration, estimated: estimated, compact: true, showsInlineTime: showsInlineTime)
     }
 
-    func block(_ id: String, compact: Bool) -> some View {
+    func block(_ id: String, compact: Bool, showRefresh: Bool) -> some View {
         let u = entry.snapshot[id], tint = Palette.tint(id)
         return VStack(alignment: .leading, spacing: compact ? 3 : 5) {
-            AgentHeader(name: Provider.name(id), tint: tint, note: compact ? nil : u.staleNote,
-                        stale: compact && u.staleNote != nil)
+            HStack(spacing: 4) {
+                AgentHeader(name: entry.snapshot.agentName(id), tint: tint, note: compact || showRefresh ? nil : u.staleNote,
+                            stale: (compact || showRefresh) && u.staleNote != nil)
+                if showRefresh {
+                    Spacer(minLength: 0)
+                    UpdatedBadge(updated: entry.snapshot.updated, now: entry.date, compact: u.sharedCursorGrok == true)
+                        .fixedSize()
+                }
+            }
             if let e = u.error {
                 Text(e).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(compact ? 1 : 2)
             } else if compact {
-                // Three agents: both windows on one line, no countdowns.
-                HStack(spacing: 8) {
-                    if u.hasShort { bar("5h", u.fiveHour, tint) }
-                    bar(u.longName == "week" ? "wk" : "mo", u.week, tint)
+                HStack(alignment: .top, spacing: 8) {
+                    if u.hasShort { meter("5h", u.fiveHour, tint, duration: 5 * 3600, showsInlineTime: false) }
+                    let label = u.longName == "week" ? "wk" : u.longName == "month" ? "mo" : u.longName
+                    meter(label, u.week, tint, duration: u.longFallbackDuration,
+                          estimated: u.longFallbackIsEstimated, showsInlineTime: !u.hasShort)
                 }
             } else {
-                if u.hasShort { bar("5h · " + remaining(u.fiveHour.resetsAt, now: entry.date), u.fiveHour, tint) }
-                bar(u.longName + " · " + remaining(u.week.resetsAt, now: entry.date), u.week, tint)
+                if u.hasShort { meter("5h", u.fiveHour, tint, duration: 5 * 3600) }
+                meter(u.longName, u.week, tint, duration: u.longFallbackDuration,
+                      estimated: u.longFallbackIsEstimated)
             }
         }
     }
@@ -193,11 +287,16 @@ struct SmallView: View {
     var body: some View {
         let ids = Array(entry.agents.prefix(3))
         VStack(alignment: .leading, spacing: ids.count > 2 ? 8 : 10) {
-            if ids.isEmpty { NoAgents() }
-            ForEach(ids, id: \.self) { block($0, compact: ids.count > 2) }
+            if ids.isEmpty {
+                UpdatedBadge(updated: entry.snapshot.updated, now: entry.date)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                NoAgents()
+            }
+            ForEach(Array(ids.enumerated()), id: \.element) { index, id in
+                block(id, compact: ids.count > 2, showRefresh: index == 0)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .overlay(alignment: .topTrailing) { UpdatedBadge(updated: entry.snapshot.updated, now: entry.date) }
     }
 }
 
@@ -216,7 +315,7 @@ struct AgentWidgetView: View {
     }
 }
 
-/// Large limits widget: rings on top, who's waiting below.
+/// Large limits widget: usage meters above the waiting list.
 struct LargeView: View {
     let entry: Entry
     var body: some View {
@@ -228,7 +327,7 @@ struct LargeView: View {
     }
 }
 
-/// Extra large (two large widths): full-size rings for every agent, the waiting list in two columns.
+/// Extra large: usage meters for every agent and a two-column waiting list.
 struct ExtraLargeView: View {
     let entry: Entry
     var body: some View {

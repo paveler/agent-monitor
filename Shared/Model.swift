@@ -4,27 +4,46 @@ import Foundation
 struct Limit: Codable, Equatable {
     var percent: Double?   // 0...100
     var resetsAt: Date?
+    var windowSeconds: TimeInterval?
 
     /// If the window has already reset, treat usage as 0%.
     func effectivePercent(at now: Date = Date()) -> Double? {
         guard let p = percent else { return nil }
-        if let r = resetsAt, r < now { return 0 }
+        if let r = resetsAt, r <= now { return 0 }
         return p
+    }
+
+    func elapsedPercent(at now: Date, fallbackDuration: TimeInterval?) -> Double? {
+        guard let resetsAt, resetsAt > now,
+              let duration = windowSeconds ?? fallbackDuration, duration.isFinite, duration > 0 else { return nil }
+        let remaining = resetsAt.timeIntervalSince(now)
+        guard remaining.isFinite, remaining <= duration else { return nil }
+        return (1 - remaining / duration) * 100
     }
 }
 
 struct AgentUsage: Codable, Equatable {
     var fiveHour = Limit()
     var week = Limit()          // the long window: weekly for Claude/Codex, monthly on some Kimi plans
-    var error: String?          // shown instead of the rings: there's no data at all
+    var error: String?          // shown when there's no data at all
     var fetchedAt: Date?        // when these numbers were current (API fetch or Codex log time)
     var staleReason: String?    // not live: last fetch failed or numbers came from Codex logs
     var longLabel: String?      // label of the long window when it isn't a week ("month")
+    var sharedCursorGrok: Bool? // nil in snapshots predating unified plan detection
 
     var hasData: Bool { fiveHour.percent != nil || week.percent != nil }
-    /// Grok has no 5-hour window, only monthly credits.
+    /// Some plans only report a weekly or monthly allowance.
     var hasShort: Bool { fiveHour.percent != nil || fiveHour.resetsAt != nil }
     var longName: String { longLabel ?? "week" }
+    var longFallbackIsEstimated: Bool { longName == "month" && week.windowSeconds == nil }
+
+    var longFallbackDuration: TimeInterval? {
+        if longName == "week" { return 7 * 86400 }
+        guard longFallbackIsEstimated, let end = week.resetsAt else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar.date(byAdding: .month, value: -1, to: end).map { end.timeIntervalSince($0) }
+    }
 
     /// "as of 16:15" when showing last known numbers after a failed fetch.
     var staleNote: String? {
@@ -53,7 +72,8 @@ struct Provider: Equatable {
     static let codex = Provider(id: "codex", name: "Codex", rgb: (0.36, 0.62, 0.98))      // sky blue
     static let kimi = Provider(id: "kimi", name: "Kimi", rgb: (0.64, 0.50, 0.98))         // violet
     static let grok = Provider(id: "grok", name: "Grok", rgb: (0.30, 0.78, 0.66))         // teal
-    static let all = [claude, codex, kimi, grok]
+    static let cursor = Provider(id: "cursor", name: "Cursor", rgb: (0.91, 0.68, 0.32))       // amber
+    static let all = [claude, codex, kimi, grok, cursor]
 
     static func get(_ id: String) -> Provider? { all.first { $0.id == id } }
     static func name(_ id: String) -> String { get(id)?.name ?? id.capitalized }
@@ -72,6 +92,23 @@ struct Snapshot: Codable, Equatable {
     }
     var claude: AgentUsage { self["claude"] }
     var codex: AgentUsage { self["codex"] }
+
+    var sharesCursorGrok: Bool { usage["cursor"]?.sharedCursorGrok == true }
+
+    func agentName(_ id: String) -> String {
+        if sharesCursorGrok && (id == "cursor" || id == "grok") { return "Cursor / Grok" }
+        return Provider.name(id)
+    }
+
+    /// Keep old widget selections and their order when the two IDs refer to one pool.
+    func displayAgents(_ ids: [String]) -> [String] {
+        var result: [String] = []
+        for id in ids {
+            let key = sharesCursorGrok && id == "grok" ? "cursor" : id
+            if !result.contains(key) { result.append(key) }
+        }
+        return result
+    }
 
     init(usage: [String: AgentUsage] = [:], enabled: [String] = ["claude", "codex"], updated: Date? = nil,
          claudeLastGood: AgentUsage? = nil, claudeRetryAt: Date? = nil) {
@@ -110,7 +147,7 @@ struct Snapshot: Codable, Equatable {
     static let placeholder = Snapshot(
         usage: [
             "claude": AgentUsage(fiveHour: Limit(percent: 34, resetsAt: Date().addingTimeInterval(2 * 3600 + 840)),
-                                 week: Limit(percent: 61, resetsAt: Date().addingTimeInterval(3 * 86400))),
+                                 week: Limit(percent: 40, resetsAt: Date().addingTimeInterval(4 * 86400))),
             "codex": AgentUsage(fiveHour: Limit(percent: 8, resetsAt: Date().addingTimeInterval(4 * 3600)),
                                 week: Limit(percent: 72, resetsAt: Date().addingTimeInterval(86400 + 5 * 3600))),
             "kimi": AgentUsage(fiveHour: Limit(percent: 47, resetsAt: Date().addingTimeInterval(3 * 3600)),

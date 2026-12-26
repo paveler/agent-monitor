@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0743041C698D044E32A2D989 /* Sources.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C9CAF61255F655EAA14B6AE /* Sources.swift */; };
 		1ACAE446E8988741CEA31A94 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3603C9C773F9B4D4D0A748E /* Model.swift */; };
+		240D3DCE02AC64E13DE06048 /* CodexDesktop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7734C28A716053AA6D27DF71 /* CodexDesktop.swift */; };
 		282A0C30041E728972545DE4 /* AgentMonitorWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5D641AF7BAAA10DC70F0DDE6 /* AgentMonitorWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		2ED7ED0AD01C3EAC851D14DB /* RefreshIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 832D0D1441A4DB63467DD71D /* RefreshIntent.swift */; };
 		4D7152AFE87137001B04CAC3 /* Sessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72E37BC55FE860606C59CEE6 /* Sessions.swift */; };
@@ -62,6 +63,7 @@
 		5D641AF7BAAA10DC70F0DDE6 /* AgentMonitorWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AgentMonitorWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		72E37BC55FE860606C59CEE6 /* Sessions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sessions.swift; sourceTree = "<group>"; };
 		74E611217BACF18A4FCDAE40 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		7734C28A716053AA6D27DF71 /* CodexDesktop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexDesktop.swift; sourceTree = "<group>"; };
 		7CB405E29ACC5BBA56BCBD60 /* AgentMonitorWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AgentMonitorWidget.entitlements; sourceTree = "<group>"; };
 		832D0D1441A4DB63467DD71D /* RefreshIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefreshIntent.swift; sourceTree = "<group>"; };
 		8B15041E92A73E11E2B796C4 /* HookInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HookInstaller.swift; sourceTree = "<group>"; };
@@ -97,6 +99,7 @@
 			children = (
 				9E4C16D881DBBE5624AE0CDB /* AgentMonitor.entitlements */,
 				EF5DF954DFE567B40FD4A373 /* ClaudeDesktop.swift */,
+				7734C28A716053AA6D27DF71 /* CodexDesktop.swift */,
 				5B60FB0F7778D0A2D29E0486 /* Hook.swift */,
 				8B15041E92A73E11E2B796C4 /* HookInstaller.swift */,
 				09710318DA30815C1713EA90 /* Info.plist */,
@@ -235,6 +238,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				714487F7FF5249D2189CDC83 /* ClaudeDesktop.swift in Sources */,
+				240D3DCE02AC64E13DE06048 /* CodexDesktop.swift in Sources */,
 				6F53535ED62AE1A7366DB336 /* Hook.swift in Sources */,
 				D7A5673BB528707A0B3DE366 /* HookInstaller.swift in Sources */,
 				FD538E489D03C0385065963F /* Jumper.swift in Sources */,
@@ -394,7 +398,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.3.1;
+				MARKETING_VERSION = 1.4.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -455,7 +459,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.3.1;
+				MARKETING_VERSION = 1.4.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

@@ -40,6 +40,8 @@ struct AgentSession: Codable, Identifiable, Equatable {
     var hostSessionId: String?   // Claude desktop app's own session id ("local_…"), for deep links
 
     var id: String { "\(agent)-\(sessionId)" }
+    // Hook-backed sessions have a PID. Codex desktop read receipts have a thread ID only.
+    var isCodexDesktopResult: Bool { agent == "codex" && pid == nil }
     var project: String {
         let name = URL(fileURLWithPath: cwd).lastPathComponent
         return name.isEmpty ? (agent == "claude" ? "Claude Code" : "Codex") : name

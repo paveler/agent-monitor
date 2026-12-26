@@ -1,5 +1,5 @@
 // Agent Monitor: a background menu bar app.
-// • Fetches Claude/Codex/Kimi usage limits and writes a snapshot for the widget.
+// • Fetches agent usage limits and writes a snapshot for the widget.
 // • Watches session files written by agent hooks and shows who's waiting on you, in real time.
 // • `AgentMonitor --hook <agent>` runs as a hook handler and exits (see Hook.swift).
 import AppKit
@@ -10,19 +10,21 @@ import WidgetKit
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var snapshot = SharedStore.load() ?? Snapshot()
-    private var waiting: [AgentSession] = []
+    private var waiting = SessionStore.loadWaiting()
     private var loading = false
+    private var cursorKeychainRequested = false
     private var refreshAgain = false   // a forced refresh (⟳, agent toggled) arrived mid-fetch
     // Claude's usage endpoint rate-limits aggressively: poll every 5 min, back off on 429.
     private static let claudeInterval: TimeInterval = 300
     private var claudeNext = Date.distantPast
     private var claudeBackoff: TimeInterval = 0
-    // Kimi and Grok: every minute; their tokens are refreshed under the agents' own locks.
+    // Poll Kimi, Grok and Cursor every minute.
     private static let pollInterval: TimeInterval = 60
     private var pollNext: [String: Date] = [:]
     private var pollBackoff: [String: TimeInterval] = [:]
     private static let polled: [(id: String, fetch: () async -> FetchOutcome)] = [
-        ("kimi", KimiSource.fetch), ("grok", GrokSource.fetch),
+        ("kimi", KimiSource.fetch), ("cursor", { await CursorSource.fetch() }),
+        ("grok", GrokSource.fetch),
     ]
     private var lastLimitsReload = Date.distantPast
     private var lastShown: [String: String] = [:]
@@ -32,7 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         get {
             let saved = UserDefaults.standard.stringArray(forKey: "enabledAgents")
             let ids = saved ?? (["claude", "codex"] + (KimiSource.isInstalled ? ["kimi"] : [])
-                                + (GrokSource.isInstalled ? ["grok"] : []))
+                                + (GrokSource.isInstalled ? ["grok"] : [])
+                                + (CursorSource.isInstalled ? ["cursor"] : []))
             return Provider.all.map(\.id).filter(ids.contains)
         }
         set { UserDefaults.standard.set(newValue, forKey: "enabledAgents") }
@@ -46,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let r = snapshot.claudeRetryAt { claudeNext = r }
         else if let f = snapshot.claude.fetchedAt { claudeNext = f.addingTimeInterval(Self.claudeInterval) }
         for p in Self.polled {
+            if p.id == "cursor" && snapshot.usage[p.id]?.sharedCursorGrok == nil { continue }
             if let u = snapshot.usage[p.id], u.staleReason == nil, u.error == nil, let f = u.fetchedAt {
                 pollNext[p.id] = f.addingTimeInterval(Self.pollInterval)
             }
@@ -84,7 +88,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let d = UserDefaults.standard
         let known = d.stringArray(forKey: "knownAgents") ?? ["claude", "codex", "kimi"]   // what 1.3 knew
         if d.stringArray(forKey: "enabledAgents") != nil {
-            let installed: [String: Bool] = ["kimi": KimiSource.isInstalled, "grok": GrokSource.isInstalled]
+            let installed: [String: Bool] = [
+                "kimi": KimiSource.isInstalled, "grok": GrokSource.isInstalled, "cursor": CursorSource.isInstalled,
+            ]
             let added = Provider.all.map(\.id).filter { !known.contains($0) && installed[$0] == true }
             if !added.isEmpty { enabled = enabled + added }
         }
@@ -155,11 +161,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
 
             for p in Self.polled where on.contains(p.id) {
+                // Check Cursor first. A unified subscription needs no separate Grok CLI login.
+                if p.id == "grok" && next.sharesCursorGrok {
+                    next.usage.removeValue(forKey: p.id)
+                    continue
+                }
                 let prev = snapshot.usage[p.id]
                 let backoff = pollBackoff[p.id] ?? 0
+                let allowCursorKeychain = p.id == "cursor" && cursorKeychainRequested
+                if allowCursorKeychain { cursorKeychainRequested = false }
                 let recent = prev?.fetchedAt.map { now.timeIntervalSince($0) < 20 } ?? false
-                guard prev == nil || now >= (pollNext[p.id] ?? .distantPast) || (force && backoff == 0 && !recent) else { continue }
-                switch await p.fetch() {
+                guard prev == nil || now >= (pollNext[p.id] ?? .distantPast) || (backoff == 0 && (allowCursorKeychain || (force && !recent))) else { continue }
+                let outcome = allowCursorKeychain ? await CursorSource.fetch(allowKeychainPrompt: true) : await p.fetch()
+                switch outcome {
                 case .ok(let u):
                     next[p.id] = u
                     pollBackoff[p.id] = 0
@@ -177,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
 
+            next.enabled = next.displayAgents(on)
             next.updated = now
             snapshot = next
             SharedStore.save(snapshot)
@@ -191,9 +206,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var m = ["enabled": snapshot.enabled.joined(separator: ",")]
         for (id, u) in snapshot.usage {
             func p(_ l: Limit) -> String {
-                "\(l.percent.map { Int($0.rounded()) } ?? -1)@\(l.resetsAt.map { Int($0.timeIntervalSince1970 / 60) } ?? 0)"
+                let percent = l.percent.map { Int($0.rounded()) } ?? -1
+                let reset = l.resetsAt.map { Int($0.timeIntervalSince1970 / 60) } ?? 0
+                return "\(percent)@\(reset)/\(l.windowSeconds ?? 0)"
             }
-            m[id] = "\(p(u.fiveHour)) \(p(u.week)) \(u.error ?? "") \(u.staleReason ?? "") \(u.longName)"
+            m[id] = "\(snapshot.agentName(id)) \(p(u.fiveHour)) \(p(u.week)) \(u.error ?? "") \(u.staleReason ?? "") \(u.longName)"
         }
         return m
     }
@@ -260,6 +277,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         let now = Date()
+        if HookInstaller.isInstalled(HookInstaller.codex) {
+            let dismissed = UserDefaults.standard.dictionary(forKey: "codexDesktopDismissed") as? [String: Double] ?? [:]
+            for var result in CodexDesktop.unreadSessions(since: now.addingTimeInterval(-SessionStore.yourTurnTTL)) {
+                if let index = all.firstIndex(where: { $0.id == result.id }) {
+                    let hook = all[index]
+                    // Keep a current hook state or a blocker that is still in effect.
+                    if hook.updated >= result.updated
+                        || (hook.state.isBlocking && now.timeIntervalSince(hook.since) < SessionStore.blockingTTL) { continue }
+                    all.remove(at: index)
+                }
+                result.seenAt = dismissed[result.id].map { Date(timeIntervalSince1970: $0) }
+                all.append(result)
+            }
+        }
         let next = SessionStore.visible(all, now: now)
         updateStatusTitle(next)
         if next != waiting {
@@ -288,13 +319,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Jump to the session; a finished turn counts as seen and leaves the list.
     private func openSession(_ s: AgentSession) {
         Jumper.open(s)
-        SessionStore.markSeen(s.id)
+        dismissFinished([s])
         reloadSessions()
     }
 
     @objc private func clearFinished() {
-        for s in waiting where s.state == .yourTurn { SessionStore.markSeen(s.id) }
+        dismissFinished(waiting)
         reloadSessions()
+    }
+
+    private func dismissFinished(_ sessions: [AgentSession]) {
+        let defaults = UserDefaults.standard
+        let key = "codexDesktopDismissed"
+        let cutoff = Date().timeIntervalSince1970 - SessionStore.yourTurnTTL
+        var dismissed = (defaults.dictionary(forKey: key) as? [String: Double] ?? [:]).filter { $0.value > cutoff }
+        for s in sessions where s.state == .yourTurn {
+            SessionStore.markSeen(s.id)
+            if s.isCodexDesktopResult { dismissed[s.id] = s.since.timeIntervalSince1970 }
+        }
+        defaults.set(dismissed, forKey: key)
     }
 
     /// Widget taps arrive as agentmonitor://session/<id>.
@@ -305,7 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard pendingURLs == nil else { pendingURLs! += urls; return }
         for url in urls where url.scheme == "agentmonitor" && url.host == "session" {
             let id = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
-            if let s = SessionStore.load(id) ?? waiting.first(where: { $0.id == id }) { openSession(s) }
+            if let s = waiting.first(where: { $0.id == id }) ?? SessionStore.load(id) { openSession(s) }
         }
     }
 
@@ -355,7 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let short = u.hasShort ? "5h \(p(u.fiveHour))  ·  " : ""
             return "\(name):  \(short)\(u.longName) \(p(u.week))\(stale)"
         }
-        for id in enabled { header(line(Provider.name(id), snapshot[id])) }
+        for id in snapshot.displayAgents(enabled) { header(line(snapshot.agentName(id), snapshot[id])) }
         if let u = snapshot.updated { header("Updated " + u.formatted(date: .omitted, time: .shortened)) }
 
         menu.addItem(.separator())
@@ -364,8 +407,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let agents = NSMenuItem(title: "Agents", action: nil, keyEquivalent: "")
         let agentsMenu = NSMenu()
         let on = enabled
-        for p in Provider.all {
-            let it = NSMenuItem(title: p.name, action: #selector(toggleAgent(_:)), keyEquivalent: "")
+        for p in Provider.all where p.id != "grok" || !snapshot.sharesCursorGrok {
+            let it = NSMenuItem(title: snapshot.agentName(p.id), action: #selector(toggleAgent(_:)), keyEquivalent: "")
             it.target = self
             it.state = on.contains(p.id) ? .on : .off
             it.representedObject = p.id
@@ -403,12 +446,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleAgent(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         var on = enabled
+        if id == "cursor" && snapshot.sharesCursorGrok { on.removeAll { $0 == "grok" } }
         if on.contains(id) { on.removeAll { $0 == id } } else { on.append(id) }
         enabled = on
         refresh(force: true)
     }
 
-    @objc private func refreshAction() { refresh(force: true); reloadSessions() }
+    @objc private func refreshAction() {
+        cursorKeychainRequested = enabled.contains("cursor")
+        refresh(force: true)
+        reloadSessions()
+    }
 
     @objc private func toggleHooks(_ sender: NSMenuItem) {
         let t = (sender.representedObject as? String) == "codex" ? HookInstaller.codex : HookInstaller.claude
@@ -437,6 +485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         do {
             if installed { try HookInstaller.uninstall(t) } else { try HookInstaller.install(t) }
+            reloadSessions()
         } catch {
             let e = NSAlert(error: error)
             e.runModal()

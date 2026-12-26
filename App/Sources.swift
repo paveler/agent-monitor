@@ -1,5 +1,9 @@
 // Usage data sources. Run only in the (non-sandboxed) menu bar app.
+import CommonCrypto
 import Foundation
+import LocalAuthentication
+import Security
+import SQLite3
 
 struct HTTPError: Error {
     let status: Int
@@ -13,8 +17,8 @@ enum FetchOutcome {
 }
 
 enum Fetch {
-    static func json(_ req: URLRequest) async throws -> [String: Any] {
-        let (data, resp) = try await URLSession.shared.data(for: req)
+    static func json(_ req: URLRequest, session: URLSession = .shared) async throws -> [String: Any] {
+        let (data, resp) = try await session.data(for: req)
         let http = resp as? HTTPURLResponse
         let code = http?.statusCode ?? 0
         guard code == 200 else {
@@ -168,8 +172,6 @@ enum ClaudeSource {
 
 enum CodexSource {
     static let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
-
-
     /// Live data from the ChatGPT backend (the same one Codex CLI uses).
     static func fetchAPI() async -> AgentUsage? {
         guard let data = try? Data(contentsOf: home.appendingPathComponent("auth.json")),
@@ -183,15 +185,25 @@ enum CodexSource {
         req.timeoutInterval = 15
         guard let j = try? await Fetch.json(req),
               let rl = j["rate_limit"] as? [String: Any] else { return nil }
-        func lim(_ k: String) -> Limit {
-            let w = rl[k] as? [String: Any]
+        return usage(from: rl, api: true, fetchedAt: Date())
+    }
+
+    /// Window position is not its duration: some plans report only a weekly primary window.
+    /// Older logs omit durations, so retain their positional mapping as a fallback.
+    static func usage(from rl: [String: Any], api: Bool, fetchedAt: Date) -> AgentUsage? {
+        var u = AgentUsage(fetchedAt: fetchedAt, staleReason: api ? nil : "from local logs")
+        for (index, key) in (api ? ["primary_window", "secondary_window"] : ["primary", "secondary"]).enumerated() {
+            guard let w = rl[key] as? [String: Any] else { continue }
             var reset: Date?
-            if let at = Fetch.num(w?["reset_at"]) { reset = Date(timeIntervalSince1970: at) }
-            else if let after = Fetch.num(w?["reset_after_seconds"]) { reset = Date().addingTimeInterval(after) }
-            return Limit(percent: Fetch.num(w?["used_percent"]), resetsAt: reset)
+            if let at = Fetch.num(w[api ? "reset_at" : "resets_at"]) { reset = Date(timeIntervalSince1970: at) }
+            else if api, let after = Fetch.num(w["reset_after_seconds"]) { reset = fetchedAt.addingTimeInterval(after) }
+            let seconds = api ? Fetch.num(w["limit_window_seconds"]) : Fetch.num(w["window_minutes"]).map { $0 * 60 }
+            let limit = Limit(percent: Fetch.num(w["used_percent"]), resetsAt: reset,
+                              windowSeconds: seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
+            let isLong = seconds.map { $0 >= 86_400 } ?? (index == 1)
+            if isLong { u.week = limit } else { u.fiveHour = limit }
         }
-        let u = AgentUsage(fiveHour: lim("primary_window"), week: lim("secondary_window"), fetchedAt: Date())
-        return u.fiveHour.percent == nil && u.week.percent == nil ? nil : u
+        return u.hasData ? u : nil
     }
 
     /// Fallback: the latest rate_limits event from local Codex session logs.
@@ -213,16 +225,11 @@ enum CodexSource {
             for line in text.split(separator: "\n").reversed() where line.contains("\"rate_limits\"") {
                 guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                       let rl = findRateLimits(obj) else { continue }
-                func lim(_ k: String) -> Limit {
-                    let w = rl[k] as? [String: Any]
-                    let at = Fetch.num(w?["resets_at"]).map { Date(timeIntervalSince1970: $0) }
-                    return Limit(percent: Fetch.num(w?["used_percent"]), resetsAt: at)
-                }
                 // "as of" is the event's own time: later unrelated writes move the file's mtime,
                 // which would make old numbers look newer than the last API fetch.
-                return AgentUsage(fiveHour: lim("primary"), week: lim("secondary"),
-                                  fetchedAt: Fetch.isoDate(obj["timestamp"]) ?? modified,
-                                  staleReason: "from local logs")
+                if let u = usage(from: rl, api: false, fetchedAt: Fetch.isoDate(obj["timestamp"]) ?? modified) {
+                    return u
+                }
             }
         }
         return nil
@@ -491,8 +498,10 @@ enum GrokSource {
             let percent = Fetch.num(config["creditUsagePercent"]) ?? 0
             let period = config["currentPeriod"] as? [String: Any]
             let reset = date(period?["end"]) ?? date(config["billingPeriodEnd"])
+            let duration = reset.flatMap { end in date(period?["start"]).map { end.timeIntervalSince($0) } }
             let weekly = (period?["type"] as? String)?.contains("WEEKLY") ?? false
-            return .ok(AgentUsage(week: Limit(percent: percent, resetsAt: reset), fetchedAt: Date(),
+            return .ok(AgentUsage(week: Limit(percent: percent, resetsAt: reset, windowSeconds: duration),
+                                  fetchedAt: Date(),
                                   longLabel: weekly ? nil : "month"))
         } catch let e as HTTPError where e.status == 401 || e.status == 403 {
             return .failed(reason: "Signed out: run grok login", auth: true)
@@ -538,4 +547,194 @@ func formBody(_ params: [String: String]) -> Data? {
 
 private extension Data {
     var trimmingTrailingNewline: Data { last == 0x0A ? dropLast() : self }
+}
+
+enum CursorSource {
+    private static let databasePaths = ["Grok Build", "Cursor"].map {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/\($0)/User/globalStorage/state.vscdb")
+    }
+    private static let usageURL = URL(string: "https://cursor.com/api/usage-summary")!
+    private static let statusURL = URL(string: "https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus")!
+
+    static var isInstalled: Bool {
+        databasePaths.contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    static func fetch(allowKeychainPrompt: Bool = false) async -> FetchOutcome {
+        guard let path = databasePaths.first(where: { FileManager.default.fileExists(atPath: $0.path) }),
+              let stored = storedToken(at: path) else {
+            return .failed(reason: "Sign in to Cursor", auth: true)
+        }
+        let token: String
+        if stored.hasPrefix("cursor-safe-storage:") {
+            guard let decrypted = decrypt(stored, allowPrompt: allowKeychainPrompt) else {
+                return .failed(reason: "Refresh in menu to grant Keychain access", auth: true)
+            }
+            token = decrypted
+        } else {
+            token = stored
+        }
+        guard let cookie = sessionCookie(for: token) else {
+            return .failed(reason: "Open Cursor to renew sign-in", auth: true)
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage?.setCookie(cookie)
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            // The monthly summary can report a different percentage and reset on a unified plan.
+            var status = URLRequest(url: statusURL, timeoutInterval: 15)
+            status.httpMethod = "POST"
+            status.httpBody = Data("{}".utf8)
+            status.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            status.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
+            status.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            do {
+                let pool = try await Fetch.json(status, session: session)
+                if pool["isUnified"] as? Bool == true {
+                    guard let usage = sharedUsage(pool) else { return .failed(reason: "Weekly usage unavailable") }
+                    return .ok(usage)
+                }
+            } catch let error as HTTPError where error.status == 404 {
+                // Older accounts may have no Grok allowance.
+            }
+
+            let request = URLRequest(url: usageURL, timeoutInterval: 15)
+            let json = try await Fetch.json(request, session: session)
+            guard let usage = parseUsage(json) else { return .failed(reason: "No quota reported by Cursor") }
+            return .ok(usage)
+        } catch let error as HTTPError where error.status == 401 || error.status == 403 {
+            return .failed(reason: "Open Cursor to renew sign-in", auth: true)
+        } catch let error as HTTPError where error.status == 429 {
+            return .failed(reason: "Rate limited", rateLimited: true, retryAfter: error.retryAfter)
+        } catch let error as HTTPError {
+            return .failed(reason: "Server error \(error.status)")
+        } catch {
+            return .failed(reason: "Cursor usage unavailable")
+        }
+    }
+
+    private static func storedToken(at url: URL) -> String? {
+        // Avoid creating WAL sidecars when the editor isn't using this database.
+        let hasSidecars = ["-wal", "-shm"].contains { FileManager.default.fileExists(atPath: url.path + $0) }
+        let path = url.absoluteString + (hasSidecars ? "?mode=ro" : "?mode=ro&immutable=1")
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else { return nil }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        let sql = "SELECT value FROM ItemTable WHERE key = 'cursorAuth/accessToken'"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW,
+              let bytes = sqlite3_column_blob(statement, 0) else { return nil }
+        let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+        let encoding: String.Encoding = data.contains(0) ? .utf16LittleEndian : .utf8
+        return String(data: data, encoding: encoding)
+    }
+
+    private static func decrypt(_ stored: String, allowPrompt: Bool) -> String? {
+        let prefix = "cursor-safe-storage:v1:"
+        guard stored.hasPrefix(prefix),
+              let encrypted = Data(base64Encoded: String(stored.dropFirst(prefix.count))),
+              encrypted.starts(with: Data("v10".utf8)), encrypted.count > 3,
+              (encrypted.count - 3).isMultiple(of: kCCBlockSizeAES128) else { return nil }
+        let ciphertext = Data(encrypted.dropFirst(3))
+        for account in ["Cursor Key", "Cursor"] {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "Cursor Safe Storage",
+                kSecAttrAccount as String: account,
+                kSecReturnData as String: true,
+            ]
+            if !allowPrompt {
+                let context = LAContext()
+                context.interactionNotAllowed = true
+                query[kSecUseAuthenticationContext as String] = context
+            }
+            var result: CFTypeRef?
+            guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+                  let password = result as? Data,
+                  let token = decrypt(ciphertext, password: password) else { continue }
+            return token
+        }
+        return nil
+    }
+
+    private static func decrypt(_ ciphertext: Data, password: Data) -> String? {
+        // Cursor's Electron safe storage uses Chromium's macOS v10 format.
+        var key = [UInt8](repeating: 0, count: kCCKeySizeAES128)
+        let salt = Array("saltysalt".utf8)
+        let status = password.withUnsafeBytes { bytes in
+            CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), bytes.baseAddress?.assumingMemoryBound(to: Int8.self),
+                                 bytes.count, salt, salt.count, CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA1),
+                                 1003, &key, kCCKeySizeAES128)
+        }
+        guard status == kCCSuccess else { return nil }
+        let iv = [UInt8](repeating: 0x20, count: kCCBlockSizeAES128)
+        var output = [UInt8](repeating: 0, count: ciphertext.count + kCCBlockSizeAES128)
+        let capacity = output.count
+        var length = 0
+        let decrypted = ciphertext.withUnsafeBytes { bytes in
+            CCCrypt(CCOperation(kCCDecrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
+                    key, key.count, iv, bytes.baseAddress, bytes.count, &output, capacity, &length)
+        }
+        guard decrypted == kCCSuccess else { return nil }
+        return String(bytes: output.prefix(length), encoding: .utf8)
+    }
+
+    private static func sessionCookie(for token: String) -> HTTPCookie? {
+        let jwtCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, token.unicodeScalars.allSatisfy(jwtCharacters.contains) else { return nil }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let claims = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let subject = claims["sub"] as? String, let user = subject.split(separator: "|").last,
+              user.unicodeScalars.allSatisfy(jwtCharacters.contains),
+              let expires = Fetch.num(claims["exp"]), expires > Date().timeIntervalSince1970 else { return nil }
+        return HTTPCookie(properties: [
+            .name: "WorkosCursorSessionToken", .value: "\(user)%3A%3A\(token)",
+            .domain: "cursor.com", .path: "/api/", .secure: "TRUE",
+        ])
+    }
+
+    static func sharedUsage(_ pool: [String: Any], now: Date = Date()) -> AgentUsage? {
+        guard pool["isUnified"] as? Bool == true,
+              let percent = Fetch.num(pool["usagePercent"]), percent.isFinite, percent >= 0,
+              let end = Fetch.isoDate(pool["nextResetTimestampUtc"]), end > now else { return nil }
+        let week: TimeInterval = 7 * 86400
+        let start = Fetch.isoDate(pool["currentPeriodStart"]) ?? end.addingTimeInterval(-week)
+        guard start <= now, end.timeIntervalSince(start) <= week + 1 else { return nil }
+        return AgentUsage(week: Limit(percent: min(percent, 100), resetsAt: end, windowSeconds: end.timeIntervalSince(start)),
+                          fetchedAt: now, sharedCursorGrok: true)
+    }
+
+    static func parseUsage(_ json: [String: Any]) -> AgentUsage? {
+        let individual = json["individualUsage"] as? [String: Any]
+        let team = json["teamUsage"] as? [String: Any]
+        let plan = individual?["plan"] as? [String: Any]
+        let overall = individual?["overall"] as? [String: Any]
+        let pooled = team?["pooled"] as? [String: Any]
+        guard let percent = Fetch.num(plan?["totalPercentUsed"]) ?? usedPercent(plan)
+                ?? usedPercent(overall) ?? usedPercent(pooled), percent.isFinite else { return nil }
+        let start = Fetch.isoDate(json["billingCycleStart"])
+        let end = Fetch.isoDate(json["billingCycleEnd"])
+        let duration = end.flatMap { end in start.map { end.timeIntervalSince($0) } }
+        let days = duration.map { $0 / 86400 }
+        let label: String
+        switch days {
+        case (6...8)?: label = "week"
+        case (27...32)?: label = "month"
+        default: label = "cycle"
+        }
+        return AgentUsage(week: Limit(percent: min(100, max(0, percent)), resetsAt: end, windowSeconds: duration),
+                          fetchedAt: Date(), longLabel: label, sharedCursorGrok: false)
+    }
+
+    private static func usedPercent(_ quota: [String: Any]?) -> Double? {
+        guard let used = Fetch.num(quota?["used"]), let limit = Fetch.num(quota?["limit"]), limit > 0 else { return nil }
+        return 100 * used / limit
+    }
 }

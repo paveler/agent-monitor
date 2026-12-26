@@ -8,9 +8,9 @@ let now = Date()
 let demo = Snapshot(
     usage: [
         "claude": AgentUsage(fiveHour: Limit(percent: 34, resetsAt: now.addingTimeInterval(2 * 3600 + 14 * 60)),
-                             week: Limit(percent: 61, resetsAt: now.addingTimeInterval(3 * 86400 + 4 * 3600))),
+                             week: Limit(percent: 40, resetsAt: now.addingTimeInterval(4 * 86400))),
         "codex": AgentUsage(fiveHour: Limit(percent: 82, resetsAt: now.addingTimeInterval(47 * 60)),
-                            week: Limit(percent: 23, resetsAt: now.addingTimeInterval(5 * 86400 + 2 * 3600))),
+                            week: Limit(percent: 65, resetsAt: now.addingTimeInterval(5 * 86400 + 2 * 3600))),
         "kimi": AgentUsage(fiveHour: Limit(percent: 65, resetsAt: now.addingTimeInterval(1 * 3600 + 40 * 60)),
                            week: Limit(percent: 8, resetsAt: now.addingTimeInterval(30 * 86400)), longLabel: "month"),
         "grok": AgentUsage(week: Limit(percent: 41, resetsAt: now.addingTimeInterval(17 * 86400)), longLabel: "month"),
@@ -218,6 +218,14 @@ MainActor.assumeIsolated {
         Card(width: 344, height: 162, dark: false) { MediumView(entry: grokTrio) }
         Card(width: 162, height: 162, dark: false) { SmallView(entry: grokTrio) }
     } }, "grok-trio.png")
+    var shared = demo
+    shared["cursor"] = AgentUsage(week: Limit(percent: 26, resetsAt: now.addingTimeInterval(5 * 86400)),
+                                  sharedCursorGrok: true)
+    let unified = Entry(date: now, snapshot: shared, agents: ["codex", "kimi", "cursor"])
+    save(Backdrop { HStack(spacing: 24) {
+        Card(width: 344, height: 162, dark: true) { MediumView(entry: unified) }
+        Card(width: 162, height: 162, dark: true) { SmallView(entry: unified) }
+    } }, "cursor-grok.png")
 }
 
 MainActor.assumeIsolated { renderDemoFrames("build/demo-frames") }
