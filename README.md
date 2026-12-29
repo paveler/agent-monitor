@@ -5,7 +5,7 @@
 <h1 align="center">Agent Monitor</h1>
 
 <p align="center">
-  Desktop widgets for <b>Claude Code</b>, <b>Codex</b>, <b>Kimi Code</b>, <b>Grok</b> and <b>Cursor</b> (Grok Build).<br>
+  Desktop widgets for <b>Claude Code</b>, <b>Codex</b>, <b>Kimi Code</b>, <b>Grok</b>, <b>Cursor</b> (Grok Build) and <b>Antigravity</b>.<br>
   Track usage limits and see which agents are <b>waiting on you</b>.
 </p>
 
@@ -26,7 +26,7 @@
 brew install --cask paveler/tap/agent-monitor
 ```
 
-**Windows:** download `AgentMonitor-<version>-setup.exe` from [Releases](https://github.com/paveler/agent-monitor/releases?q=win-v) (tags `win-v*`). It's a native port by [@SmileXYZ](https://github.com/SmileXYZ): the same limits and waiting list as a desktop widget with a tray icon (Claude and Codex; Kimi, Grok and Cursor are macOS-only for now). Details in [`windows/README.md`](windows/README.md).
+**Windows:** download `AgentMonitor-<version>-setup.exe` from [Releases](https://github.com/paveler/agent-monitor/releases?q=win-v) (tags `win-v*`). It's a native port by [@SmileXYZ](https://github.com/SmileXYZ): the same limits and waiting list as a desktop widget with a tray icon (Claude and Codex; Kimi, Grok, Cursor and Antigravity are macOS-only for now). Details in [`windows/README.md`](windows/README.md).
 
 ---
 
@@ -59,14 +59,14 @@ And when you run several agents at once, they quietly stall: one wants approval 
 </p>
 
 - **Real WidgetKit widget.** It lives in the widget gallery and snaps to the desktop grid like Weather or Calendar.
-- **Pick your agents.** Claude, Codex, Kimi Code, Grok and Cursor. Turn agents on or off in the menu (**Agents**). **Agent Limits** shows the agents turned on in the menu; **Agent Limits (Custom)** shows the ones you pick: right-click it → **Edit Widget**. Small, medium and large fit three agents; extra large fits all of them.
+- **Pick your agents.** Claude, Codex, Kimi Code, Grok, Cursor and Antigravity. Turn agents on or off in the menu (**Agents**). **Agent Limits** shows the agents turned on in the menu; **Agent Limits (Custom)** shows the ones you pick: right-click it → **Edit Widget**. Small, medium and large fit three agents; extra large fits all of them.
 - **Usage pace.** The filled part of each bar shows budget used. The vertical tick shows how much of the window has elapsed. A split tick and ≈ mark a monthly estimate when only the reset date is available. Amber marks usage at least five percentage points ahead of the elapsed share, and red marks an exhausted limit.
 - **Four sizes.** Small uses compact bars, medium gives each agent a column, large adds the waiting list, and extra large makes room for all agents.
 - **Countdowns.** Time until each window resets, updated every minute.
 - **Freshness and ⟳.** The corner shows how old the numbers are ("3m ago"). Click it to fetch fresh ones; the widget redraws right away. If a fetch fails, the last known numbers stay, marked "as of 16:15".
 - **Light and dark.** Follows the system appearance.
 - **Menu bar companion.** Shows the current numbers and offers *Refresh*, *Launch at Login* and *Quit*.
-- **Zero config.** Reuses the logins you already have in Claude Code, Codex CLI, Kimi Code, Grok CLI and Cursor.
+- **Zero config.** Reuses the logins you already have in Claude Code, Codex CLI, Kimi Code, Grok CLI, Cursor and Antigravity CLI.
 
 On a shared subscription, **Cursor / Grok** shows one weekly bar. Older Cursor plans keep their own billing cycle.
 
@@ -157,6 +157,7 @@ The script builds the app, copies it to `/Applications` and launches it. To upda
 | Kimi   | Kimi Code's OAuth token in `~/.kimi-code/credentials/`   | `<base_url>/usages` (`api.kimi.ai` or `api.kimi.com`, from `~/.kimi-code/config.toml`): a 5-hour window plus a weekly or monthly one, depending on the plan |
 | Cursor / Grok | Cursor or Grok Build desktop sign-in | Cursor's `GetSandUsageStatus` reports the shared weekly percentage and reset. Legacy Cursor plans use `/api/usage-summary` and their own billing cycle. |
 | Grok   | Grok CLI's OIDC login in `~/.grok/auth.json`             | `cli-chat-proxy.grok.com/v1/billing?format=credits`: credits for the weekly or monthly period of your plan (Grok has no 5-hour window) |
+| Antigravity | Antigravity CLI's own login (Agent Monitor never reads it) | `agy usage --json`: the 5-hour and weekly limits for Gemini models |
 
 Widgets are sandboxed and can't read the Keychain or `~/.codex`. So a small menu bar app does the fetching, writes a JSON snapshot, and the widget only has read access to that one folder.
 
@@ -189,6 +190,7 @@ On macOS, the Codex integration also checks Codex's local read receipts every 30
 - **Kimi tokens live 15 minutes.** Kimi Code refreshes its token only while it runs, so Agent Monitor refreshes it itself, taking the same lock Kimi uses so the two never refresh at once. If Kimi signs you out, the widget says so: run `/login` in Kimi Code. Kimi's *Waiting on you* isn't supported yet.
 - **Cursor / Grok** shows one weekly bar when Cursor confirms a shared subscription. Existing widgets that selected both show it once. Additional paid usage is separate and excluded from the bar. Agent Monitor reads the editor session without modifying it. If macOS blocks access, choose **Refresh** in the menu and allow access to Cursor Safe Storage.
 - **Standalone Grok** shows weekly or monthly credits from the CLI. If the widget says *Signed out*, run `grok login`. A shared plan uses the editor login alone.
+- **Antigravity** needs the `agy` CLI in `~/.local/bin` or a Homebrew folder, and refreshes every 5 minutes. It shows the Gemini pool; the separate pool for Claude and GPT models isn't shown. If the widget says *Signed out*, run `agy` and sign in. *Waiting on you* isn't supported yet.
 - **Widgets lag; the menu bar doesn't.** macOS limits how often widgets redraw on their own, roughly every 15–30 minutes for an app in the background. Click ⟳ in the widget to force a redraw with fresh numbers. The menu bar is always live.
 - **Claude's usage endpoint rate-limits.** Agent Monitor polls it every 5 minutes and backs off on HTTP 429, so the Claude numbers can be a few minutes behind the Claude app.
 - **Exact jumping works in the Claude and Codex apps, Terminal and iTerm2.** For terminals, macOS asks once to let Agent Monitor control them (Automation). Other hosts are brought to the front without selecting the session. The Claude and Codex deep links aren't documented APIs and may change.

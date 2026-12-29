@@ -73,7 +73,8 @@ struct Provider: Equatable {
     static let kimi = Provider(id: "kimi", name: "Kimi", rgb: (0.64, 0.50, 0.98))         // violet
     static let grok = Provider(id: "grok", name: "Grok", rgb: (0.30, 0.78, 0.66))         // teal
     static let cursor = Provider(id: "cursor", name: "Cursor", rgb: (0.91, 0.68, 0.32))       // amber
-    static let all = [claude, codex, kimi, grok, cursor]
+    static let antigravity = Provider(id: "antigravity", name: "Antigravity", rgb: (0.92, 0.50, 0.70)) // pink
+    static let all = [claude, codex, kimi, grok, cursor, antigravity]
 
     static func get(_ id: String) -> Provider? { all.first { $0.id == id } }
     static func name(_ id: String) -> String { get(id)?.name ?? id.capitalized }
