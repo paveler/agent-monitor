@@ -22,9 +22,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let pollInterval: TimeInterval = 60
     private var pollNext: [String: Date] = [:]
     private var pollBackoff: [String: TimeInterval] = [:]
-    private static let polled: [(id: String, fetch: () async -> FetchOutcome)] = [
-        ("kimi", KimiSource.fetch), ("cursor", { await CursorSource.fetch() }),
-        ("grok", GrokSource.fetch),
+    private static let polled: [(id: String, interval: TimeInterval, fetch: () async -> FetchOutcome)] = [
+        ("kimi", pollInterval, KimiSource.fetch), ("cursor", pollInterval, { await CursorSource.fetch() }),
+        ("grok", pollInterval, GrokSource.fetch),
+        ("antigravity", 300, AntigravitySource.fetch),   // starts a whole CLI process, so less often
     ]
     private var lastLimitsReload = Date.distantPast
     private var lastShown: [String: String] = [:]
@@ -35,7 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let saved = UserDefaults.standard.stringArray(forKey: "enabledAgents")
             let ids = saved ?? (["claude", "codex"] + (KimiSource.isInstalled ? ["kimi"] : [])
                                 + (GrokSource.isInstalled ? ["grok"] : [])
-                                + (CursorSource.isInstalled ? ["cursor"] : []))
+                                + (CursorSource.isInstalled ? ["cursor"] : [])
+                                + (AntigravitySource.isInstalled ? ["antigravity"] : []))
             return Provider.all.map(\.id).filter(ids.contains)
         }
         set { UserDefaults.standard.set(newValue, forKey: "enabledAgents") }
@@ -51,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for p in Self.polled {
             if p.id == "cursor" && snapshot.usage[p.id]?.sharedCursorGrok == nil { continue }
             if let u = snapshot.usage[p.id], u.staleReason == nil, u.error == nil, let f = u.fetchedAt {
-                pollNext[p.id] = f.addingTimeInterval(Self.pollInterval)
+                pollNext[p.id] = f.addingTimeInterval(p.interval)
             }
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -90,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if d.stringArray(forKey: "enabledAgents") != nil {
             let installed: [String: Bool] = [
                 "kimi": KimiSource.isInstalled, "grok": GrokSource.isInstalled, "cursor": CursorSource.isInstalled,
+                "antigravity": AntigravitySource.isInstalled,
             ]
             let added = Provider.all.map(\.id).filter { !known.contains($0) && installed[$0] == true }
             if !added.isEmpty { enabled = enabled + added }
@@ -177,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case .ok(let u):
                     next[p.id] = u
                     pollBackoff[p.id] = 0
-                    pollNext[p.id] = now.addingTimeInterval(Self.pollInterval)
+                    pollNext[p.id] = now.addingTimeInterval(p.interval)
                 case .failed(let reason, let rateLimited, let retryAfter, let auth):
                     if rateLimited {
                         let b = backoff == 0 ? 300 : min(backoff * 2, 1800)

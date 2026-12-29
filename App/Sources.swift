@@ -522,6 +522,71 @@ enum GrokSource {
     }
 }
 
+enum AntigravitySource {
+    /// `agy usage --json` reports the quota using the CLI's own login, so we never touch its credentials.
+    /// Apps don't get the shell's PATH, so look where the installers put it.
+    private static var executable: URL? {
+        [FileManager.default.homeDirectoryForCurrentUser.path + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+            .map { URL(fileURLWithPath: $0 + "/agy") }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    static var isInstalled: Bool { executable != nil }
+
+    /// The Gemini pool. Antigravity meters Claude and GPT models separately; that pool isn't shown.
+    static func usage(from j: [String: Any], fetchedAt: Date) -> AgentUsage? {
+        let data = (j["command"] as? [String: Any])?["data"] as? [String: Any]
+        let buckets = (data?["groups"] as? [[String: Any]] ?? []).flatMap { $0["buckets"] as? [[String: Any]] ?? [] }
+        func limit(_ id: String, _ seconds: TimeInterval) -> Limit {
+            guard let b = buckets.first(where: { $0["id"] as? String == id }) else { return Limit() }
+            let reset = Fetch.isoDate(b["reset_time"])
+            // agy's JSON omits empty values: a running window without a fraction has nothing left.
+            guard let left = Fetch.num(b["remaining_fraction"]) ?? (reset != nil ? 0 : nil) else { return Limit() }
+            return Limit(percent: min(100, max(0, (1 - left) * 100)), resetsAt: reset, windowSeconds: seconds)
+        }
+        let u = AgentUsage(fiveHour: limit("gemini-5h", 5 * 3600), week: limit("gemini-weekly", 7 * 86400),
+                           fetchedAt: fetchedAt)
+        return u.hasData ? u : nil
+    }
+
+    static func fetch() async -> FetchOutcome {
+        guard let executable else { return .failed(reason: "Antigravity CLI not found", auth: true) }
+        // Files, not pipes: agy may leave its updater running, which would hold a pipe open.
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("AgentMonitor-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        let outURL = dir.appendingPathComponent("out"), errURL = dir.appendingPathComponent("err")
+        let p = Process()
+        p.executableURL = executable
+        p.arguments = ["usage", "--json"]
+        p.standardInput = FileHandle.nullDevice
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try Data().write(to: outURL)
+            try Data().write(to: errURL)
+            p.standardOutput = try FileHandle(forWritingTo: outURL)
+            p.standardError = try FileHandle(forWritingTo: errURL)
+            try p.run()
+        } catch { return .failed(reason: "Couldn't run agy") }
+
+        let deadline = Date().addingTimeInterval(30)
+        while p.isRunning && Date() < deadline { try? await Task.sleep(nanoseconds: 100_000_000) }
+        if p.isRunning {
+            kill(p.processIdentifier, SIGKILL)
+            return .failed(reason: "Antigravity timed out")
+        }
+        guard p.terminationStatus == 0 else {
+            let err = (try? String(contentsOf: errURL, encoding: .utf8)) ?? ""
+            return err.localizedCaseInsensitiveContains("sign in")
+                ? .failed(reason: "Signed out: run agy", auth: true) : .failed(reason: "agy usage failed")
+        }
+        guard let d = try? Data(contentsOf: outURL),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let u = usage(from: j, fetchedAt: Date()) else { return .failed(reason: "No usage data") }
+        return .ok(u)
+    }
+}
+
 /// An exclusive, non-blocking flock (or blocking with `wait`), like Rust's fs2/fd-lock.
 final class FileLock {
     private let fd: Int32

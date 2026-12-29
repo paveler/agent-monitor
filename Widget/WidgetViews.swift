@@ -152,6 +152,7 @@ struct AgentHeader: View {
                 Text(note).font(.system(size: 9.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
             }
         }
+        .frame(minHeight: 16)   // a name scaled down to fit keeps its column aligned
     }
 }
 
@@ -179,7 +180,7 @@ struct MediumView: View {
     }
 
     var body: some View {
-        let ids = Array(entry.agents.prefix(roomy ? 5 : 3))
+        let ids = Array(entry.agents.prefix(roomy ? 6 : 3))
         let compact = ids.count > (roomy ? 4 : 2)
         let spacing: CGFloat = compact ? 8 : 14
         VStack(spacing: 7) {
